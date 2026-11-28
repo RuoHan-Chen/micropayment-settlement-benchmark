@@ -1,0 +1,28 @@
+# macOS and editors
+.DS_Store
+.idea/
+.vscode/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Rust
+/target/
+**/target/
+
+# Benchmark scratch data and large profiles
+/tmp/
+/bench-data/
+/profiles/
+/results/tmp/
+/results/profiles/
+
+# Local databases and logs
+*.db
+*.db-*
+*.log
+

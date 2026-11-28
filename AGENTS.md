@@ -1,0 +1,53 @@
+# Agent Instructions
+
+## Start Here
+
+Read, in order:
+
+1. `docs/designs/bajillion-benchmark-study.md`
+2. `docs/implementation-plan.md`
+3. `PROGRESS.md`
+
+The design is the architectural source of truth. `PROGRESS.md` identifies the only increment currently authorized for implementation.
+
+## Execution Contract
+
+- Read the full design for context, but implement only the active increment.
+- Before editing, restate the active increment, affected files, assumptions, verification commands, and explicit non-goals.
+- Do not start future increments early.
+- Stop at the active increment's completion gate.
+- Update `PROGRESS.md` with exact commands, results, deviations, risks, and the recommended next increment.
+- If the design conflicts with Commonware's actual API, stop and report the exact conflict. Do not invent an abstraction and label it Bajillion.
+
+## Safety and Scope
+
+- Required work must run locally without paid cloud resources.
+- Never load-test Circle Gateway or another public service.
+- Never use mainnet funds, commit secrets, or add credentials to source files.
+- Keep benchmark process-tree RSS below 12 GiB and benchmark temporary data below 20 GiB.
+- Stop on more than 2 GiB of swap growth, unsafe disk pressure, loss of responsiveness, correctness divergence, or an unbounded workload.
+- Do not disable macOS thermal or power-management protections.
+- Cleanup commands may target only explicit paths created by this project.
+
+## Benchmark Integrity
+
+- Headline performance measurements must come from the documented Apple M4 with 24 GB RAM.
+- Linux cloud-agent and CI measurements are smoke, correctness, or portability results only.
+- Use identical seeds for paired strategy comparisons.
+- Do not call finite-trace completion throughput sustainable TPS.
+- Label normalized-mechanism and native-guarantee results separately.
+- Preserve raw result metadata behind every chart or headline claim.
+
+## Git Workflow
+
+- Branch from current `main` for each increment.
+- Suggested branches: `devin/stage-00-commonware-spike` or `codex/stage-00-review`.
+- Never have multiple agents edit the same branch simultaneously.
+- Open a pull request for each implementation increment.
+- Do not merge until the increment's tests and completion gate pass.
+- Keep generated build output, temporary databases, large profiles, and secrets out of Git.
+
+## Current Commands
+
+No Rust toolchain is pinned yet. Stage 00 must identify the compatible Commonware revision and toolchain before adding setup, build, lint, or test commands here.
+
