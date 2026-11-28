@@ -11,7 +11,7 @@ Circle Gateway Nanopayments is included as a black-box architecture comparison b
 
 ## Status
 
-Design complete and implementation not started. The next increment is a bounded Commonware feasibility spike.
+Design approved and implementation not started. The next increment is a bounded Commonware feasibility spike.
 
 Read these files in order:
 

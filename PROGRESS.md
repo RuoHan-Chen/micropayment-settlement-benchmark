@@ -2,7 +2,7 @@
 
 ## Current State
 
-- Design: draft complete, reviewed through three adversarial rounds, final review score 9/10.
+- Design: approved, reviewed through three adversarial rounds, final review score 9/10.
 - Repository setup: complete locally.
 - Implementation: not started.
 - Authoritative benchmark machine: Apple M4, 24 GB RAM, macOS.
