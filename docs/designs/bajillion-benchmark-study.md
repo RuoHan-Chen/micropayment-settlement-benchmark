@@ -136,7 +136,7 @@ If the production crate cannot share the controlled adapter by the Day 2 integra
 ### Track 2: External implementation evidence
 
 - Pin `commonware-clearing` v2026.11.0 or a documented successor, the exact Commonware commit, Rust toolchain, and feature flags. Run the merged crate's end-to-end tests as the current-version smoke check.
-- Pin and attempt the benchmark harness from closed PR #4664 (`bajillion-impl` at `dd6d60c`) with its smallest safe fixture. Label every result as legacy and unpublished because the harness was not merged and its API predates the current crate.
+- Fetch closed PR #4664 through `refs/pull/4664/head` and pin commit `dd6d60c`. Run its `publication.py` wrapper with `--workers 4` and the smallest safe fixture. Do not invoke the direct `cargo bench` path, which hard-codes 16 worker threads and exceeds this project's four-worker safety cap. If the wrapper cannot exercise the required path, stop and record the 16-thread requirement as an unexecuted safety deviation. Label every result as legacy and unpublished because the harness was not merged and its API predates the current crate.
 - Use Linux-agent results only for build, correctness, and portability evidence. Run any headline performance measurements on the documented M4.
 - Compare scaling direction and stage timings with Commonware's published results, not raw equality with its AWS machine.
 - Describe Circle Gateway Nanopayments from primary sources: EIP-3009 authorization, off-chain balance verification, trusted execution environment, periodic batched commitment, and on-chain settlement.
@@ -413,7 +413,7 @@ Commonware Bajillion is the primary protocol under study. Circle Gateway and Tig
 
 | System | Fast path | What reaches durable/on-chain settlement | Safety and trust model | Published performance evidence |
 |---|---|---|---|---|
-| Commonware Bajillion | Sender-signed cumulative state, operator verification and preconfirmation | Validator-certified close containing cumulative payer-recipient effects | Operator need not be trusted not to steal; receipts, commitments, certificates, and challenges provide accountability | Published legacy harness and paper results; no merged benchmark target for the current crate |
+| Commonware Bajillion | Sender-signed cumulative state, operator verification and preconfirmation | Validator-certified close containing cumulative payer-recipient effects | Operator need not be trusted not to steal; receipts, commitments, certificates, and challenges provide accountability | Published legacy harness and blog results; no merged benchmark target for the current crate |
 | Circle Gateway Nanopayments | EIP-3009 authorization verified against a unified balance inside a hosted TEE | Periodic on-chain batch commitment covering thousands of authorizations | Non-custodial user authorization plus trust in the hosted service, TEE, and on-chain verifier | Product claims for millisecond/sub-second verification and thousands per batch; no reproducible sustained-TPS or p99-under-load result |
 | TigerBeetle | Batched double-entry transfers executed by a replicated ledger | Every transfer remains represented; replication, disk writes, and checkpoints are amortized across batches | Strongly consistent durable ledger under its replication model; no Bajillion-style receipt/challenge protocol | Open benchmark tooling and architecture claims, but different semantics and hardware prevent direct ranking |
 
@@ -550,7 +550,7 @@ The project is a local research artifact rather than a hosted service.
 - Source, checked-in scenarios, and analysis scripts live in the repository.
 - Reproduction uses documented Rust commands and a single benchmark entry point.
 - Raw results and generated graphs are stored in versioned result directories or attached to a release if their size is unsuitable for Git.
-- CI runs correctness and small smoke benchmarks only. Long performance runs stay on the documented M4 machine to avoid noisy shared runners and unexpected cost.
+- Stage 01 adds CI for correctness tests and bounded smoke checks after the Rust toolchain is pinned. Long performance runs stay on the documented M4 machine to avoid noisy shared runners and unexpected cost.
 
 ## Next Steps
 

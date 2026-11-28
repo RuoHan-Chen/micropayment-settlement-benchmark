@@ -12,7 +12,7 @@ Deliver:
 - `commonware-clearing` version and required Rust toolchain.
 - Required feature flags and supported platforms.
 - Exact build and smoke commands for the merged crate's end-to-end tests, with captured output.
-- A separate attempt at the legacy benchmark harness from PR #4664 (`bajillion-impl` at `dd6d60c`) using its smallest safe fixture.
+- A separate attempt at the legacy benchmark harness fetched from `refs/pull/4664/head` and pinned to `dd6d60c`, using `publication.py --workers 4` and its smallest safe fixture. The direct `cargo bench` path is prohibited because it hard-codes 16 workers; record that requirement as an unexecuted safety deviation if the wrapper is insufficient.
 - A short evidence table comparing Commonware Bajillion, Circle Gateway Nanopayments, and TigerBeetle: fast path, settlement artifact, trust/safety guarantees, published metrics, and missing metrics.
 - Recommendation: partial current-Bajillion adapter, native evidence only, or unresolved. The recommendation must state whether QMDB application stays outside the controlled layer.
 
@@ -27,6 +27,7 @@ Create only the workspace components needed for deterministic correctness:
 - Reference ledger.
 - Ordered acceptance manifest with affected-account balances and checkpoint hashes.
 - Unit and property tests at 100, 1,000, and 10,000 payments.
+- A GitHub Actions workflow that runs correctness tests and the smallest bounded smoke configuration on Linux. CI output is portability evidence, never headline performance evidence.
 
 Gate: identical traces reproduce from the same seed and the reference ledger passes conservation, rejection, duplicate, and replay invariants.
 
@@ -48,17 +49,19 @@ Run finite traces at 10K and 100K payments first. Attempt 1M only after safe low
 
 Gate: valid raw results and initial plots for uniform and repeated-pair workloads without calling completion throughput sustainable TPS.
 
-## Stage 04: Native Commonware Evidence
-
-Preserve the pinned current-crate smoke result and legacy-harness attempt. Integrate a partial production Bajillion adapter only if Stage 00 proved that the store-free helpers fit without semantic distortion. Keep QMDB application and unavoidable accountability work in the native-guarantee track.
-
-Gate: reproducible native results or documented blocker, plus an explicit comparison-layer decision.
-
-## Stage 05: Saturation and Analysis
+## Stage 04: Minimum Saturation and Analysis
 
 Add the deterministic non-repeating stream, open-loop scheduler, queue measurements, p99 limits, and queue-slope criterion.
 
 Gate: confirmed sustainable-throughput points for the three required strategies with paired evidence and no correctness failures.
+
+This stage is part of the one-week minimum. It follows the finite-trace harness because the same scheduler, metrics, safety watchdog, and correctness oracle are prerequisites. Cut native Bajillion integration and optimization before cutting this stage.
+
+## Stage 05: Native Commonware Evidence
+
+Preserve the pinned current-crate smoke result and legacy-harness attempt. Integrate a partial production Bajillion adapter only if Stage 00 proved that the store-free helpers fit without semantic distortion. Keep QMDB application and unavoidable accountability work in the native-guarantee track.
+
+Gate: reproducible native results or documented blocker, plus an explicit comparison-layer decision.
 
 ## Stage 06: Report-Ready Evidence
 
