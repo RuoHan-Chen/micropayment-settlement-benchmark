@@ -1,0 +1,52 @@
+{
+  "profiles": [
+    [
+      4,
+      4,
+      1,
+      1
+    ]
+  ],
+  "activity": [
+    [
+      0,
+      0
+    ]
+  ],
+  "payout": [
+    [
+      0,
+      0
+    ]
+  ],
+  "ack": [
+    [
+      1,
+      1,
+      1,
+      1,
+      0,
+      0
+    ]
+  ],
+  "settings": {
+    "proof_samples": 20,
+    "raw_samples": 3,
+    "accounts": 1,
+    "instance_type": "c8a.4xlarge",
+    "storage_medium": "gp3",
+    "storage_size_gib": 160,
+    "storage_iops": 6000,
+    "storage_throughput_mib_per_second": 250,
+    "ack_samples": 3,
+    "ack_warmup": 0,
+    "criterion_warmup_seconds": 0.25,
+    "criterion_measurement_seconds": 1.0,
+    "runtime_workers": 2,
+    "workers": 4,
+    "rss_gib": 12,
+    "minimum_free_gib": 20,
+    "timeout_seconds": 1800,
+    "timing_timeout_seconds": 10800
+  }
+}

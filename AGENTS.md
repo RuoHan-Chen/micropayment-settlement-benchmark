@@ -49,5 +49,10 @@ The design is the architectural source of truth. `PROGRESS.md` identifies the on
 
 ## Current Commands
 
-No project Rust toolchain is pinned yet. Stage 00 must verify the current Commonware crate's end-to-end test command and separately attempt the legacy PR #4664 benchmark harness before adding project setup, build, lint, or test commands here. The legacy harness must never be described as a benchmark for the current crate.
+No project Rust toolchain is pinned yet; Stage 01 pins one at 1.95 or newer. Commonware evidence commands verified in Stage 00 (full, non-sparse checkout of Commonware at `40723078231ef912d06e98f88583467d8a845585`):
 
+```sh
+cargo test -p commonware-clearing --locked -j 4
+```
+
+Do not run the legacy PR #4664 execution modes or its direct `cargo bench` path: they use 16 hard-coded worker threads. The legacy harness must never be described as a benchmark for the current crate.
