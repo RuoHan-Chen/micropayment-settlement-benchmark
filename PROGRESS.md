@@ -9,25 +9,35 @@
 
 ## Active Increment
 
-**Stage 00: Commonware feasibility spike**
+**Stage 00: feasibility and related-systems spike**
 
 Status: Not started.
 
 ### Objective
 
-Pin the exact Commonware revision, `commonware-clearing` crate version, Rust toolchain, feature flags, official benchmark entry point, smallest safe fixture, and exact smoke command.
+Verify the current Commonware crate and the separate legacy benchmark harness, research the safety/performance differences among Commonware, Circle Gateway, and TigerBeetle, and decide whether a partial current-Bajillion adapter is feasible.
+
+### Preliminary read-only findings to reproduce
+
+- `commonware-clearing` v2026.11.0 requires Rust 1.95 or newer and is ALPHA.
+- Merged PR #5591 provides protocol helpers and end-to-end tests but no clearing benchmark target.
+- The published benchmark harness is on closed, unmerged PR #4664 (`bajillion-impl` at `dd6d60c`) and uses an older API.
+- Most current operator and validator check/settle helpers are store-free; the validator's final apply path uses QMDB. This suggests a partial adapter may be feasible, but no adapter has been built.
 
 ### Completion gate
 
-Record one of:
+Record all of:
 
-1. A successful reduced run through an official Commonware benchmark entry point; or
-2. A reproducible failed attempt containing the pinned revision, toolchain, exact command, complete error, and attempted safe fixture reductions.
+1. A pinned successful smoke run through the merged crate's end-to-end tests, or complete reproducible blocker evidence.
+2. A pinned attempt at the legacy PR #4664 harness using its smallest safe fixture, labeled as historical and unpublished.
+3. A source-backed comparison of Commonware, Circle Gateway, and TigerBeetle covering fast path, settlement representation, safety guarantees, published measurements, and missing measurements.
+4. A go/no-go recommendation for a partial current-Bajillion adapter, including the treatment of QMDB application.
 
 ### Non-goals
 
 - Do not scaffold the controlled benchmark workspace.
 - Do not implement settlement strategies.
+- Do not implement the Bajillion adapter during this stage.
 - Do not add durable storage, saturation tests, Circle traffic, or optimizations.
 - Do not use paid cloud resources.
 
@@ -37,5 +47,5 @@ Record one of:
 
 ## Deviations
 
-None recorded.
+- The merged current Commonware crate has no official clearing benchmark target. Stage 00 now uses current end-to-end tests for smoke evidence and the unmerged PR #4664 harness only for labeled historical replication.
 

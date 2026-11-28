@@ -2,20 +2,21 @@
 
 This plan exposes the complete project trajectory while authorizing implementation one increment at a time. Every increment begins from reviewed `main`, updates `PROGRESS.md`, and stops at its completion gate.
 
-## Stage 00: Commonware Feasibility Spike
+## Stage 00: Feasibility and Related-Systems Spike
 
-Pin and verify Commonware before designing adapters.
+Determine whether the narrowed project is executable before designing adapters.
 
 Deliver:
 
 - Pinned upstream repository and commit.
 - `commonware-clearing` version and required Rust toolchain.
 - Required feature flags and supported platforms.
-- Official benchmark target and smallest safe fixture.
-- Exact build and smoke commands with captured output.
-- Recommendation: native Bajillion in the controlled harness, native replication only, or unresolved.
+- Exact build and smoke commands for the merged crate's end-to-end tests, with captured output.
+- A separate attempt at the legacy benchmark harness from PR #4664 (`bajillion-impl` at `dd6d60c`) using its smallest safe fixture.
+- A short evidence table comparing Commonware Bajillion, Circle Gateway Nanopayments, and TigerBeetle: fast path, settlement artifact, trust/safety guarantees, published metrics, and missing metrics.
+- Recommendation: partial current-Bajillion adapter, native evidence only, or unresolved. The recommendation must state whether QMDB application stays outside the controlled layer.
 
-Gate: successful reduced official run, or complete reproducible blocker evidence.
+Gate: current-crate smoke evidence, a reproducible legacy-harness result or blocker, the three-system evidence table, and an explicit adapter go/no-go decision. Time-box executable investigation to four focused hours.
 
 ## Stage 01: Workspace and Correctness Foundation
 
@@ -49,7 +50,7 @@ Gate: valid raw results and initial plots for uniform and repeated-pair workload
 
 ## Stage 04: Native Commonware Evidence
 
-Run the pinned Commonware benchmark with safe reduced fixtures. Integrate production Bajillion into the normalized ranking only if a supported API can disable strategy-specific accountability work without semantic distortion. Otherwise keep it in the native-guarantee track.
+Preserve the pinned current-crate smoke result and legacy-harness attempt. Integrate a partial production Bajillion adapter only if Stage 00 proved that the store-free helpers fit without semantic distortion. Keep QMDB application and unavoidable accountability work in the native-guarantee track.
 
 Gate: reproducible native results or documented blocker, plus an explicit comparison-layer decision.
 
@@ -61,7 +62,7 @@ Gate: confirmed sustainable-throughput points for the three required strategies 
 
 ## Stage 06: Report-Ready Evidence
 
-Generate final tables and figures for throughput, p99, CPU, peak RSS, encoded bytes, entry compression, and byte compression. Add the Circle architecture/evidence table and limitations.
+Generate final tables and figures for throughput, p99, CPU, peak RSS, encoded bytes, entry compression, and byte compression. Add the Commonware/Circle/TigerBeetle architecture and evidence table, with published numbers labeled by source, hardware, stage, and guarantee envelope.
 
 Gate: every headline claim maps to a checked-in scenario and raw-result record.
 

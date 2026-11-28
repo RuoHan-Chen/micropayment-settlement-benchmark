@@ -1,17 +1,17 @@
 # Micropayment Settlement Benchmark
 
-This performance-engineering project compares four ways to process high-volume micropayments:
+This performance-engineering project compares three required ways to process high-volume micropayments, with a fourth gated on feasibility:
 
 1. Individual per-payment apply.
 2. Ordered transaction batching.
 3. Plain net clearing.
 4. Commonware Bajillion, where its supported interfaces permit a fair comparison.
 
-Circle Gateway Nanopayments is included as a black-box architecture comparison because its batching engine and reproducible throughput data are not public.
+The project studies a shared outcome with different guarantees: agents receive fast off-chain payment confirmation while a smaller artifact is settled on-chain later. Commonware Bajillion is the primary protocol; Circle Gateway Nanopayments is a hosted TEE-based reference, and TigerBeetle is the classic modern batching reference. Neither Circle nor TigerBeetle is added to the controlled one-week benchmark.
 
 ## Status
 
-Design approved and implementation not started. The next increment is a bounded Commonware feasibility spike.
+Design approved and implementation not started. The next increment is a bounded feasibility spike covering the current Commonware crate, its legacy unpublished benchmark harness, and a source-backed Commonware/Circle/TigerBeetle comparison.
 
 Read these files in order:
 

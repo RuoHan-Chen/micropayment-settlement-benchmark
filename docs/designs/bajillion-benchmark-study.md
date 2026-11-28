@@ -8,21 +8,21 @@ Mode: Builder
 
 ## TL;DR
 
-- Compare individual apply, ordered batching, plain net clearing, and production Bajillion where integration is feasible, using controlled Rust workloads.
-- Keep Circle Gateway as a black-box architecture comparison because its batching engine and reproducible throughput data are not public.
-- The minimum one-week submission is three controlled strategies, one pinned Commonware benchmark attempt, correctness checks, stage-specific metrics, profiles, graphs, and a report.
+- Compare individual apply, ordered batching, and plain net clearing under controlled Rust workloads; add production Bajillion only if a time-boxed adapter probe succeeds.
+- Study Commonware Bajillion, Circle Gateway Nanopayments, and TigerBeetle as three ways to reach fast payment acknowledgement with different trust, safety, and settlement guarantees.
+- The minimum one-week submission is three controlled strategies, current-Commonware smoke evidence, a legacy-harness attempt, correctness checks, stage-specific metrics, graphs, and a report.
 - Runs stay local on the Apple M4 with strict memory, disk, duration, concurrency, and cooldown limits; no paid cloud is required.
-- Next: confirm the course rubric, run the bounded Commonware feasibility spike, then write the engineering plan.
+- Next: run the bounded Commonware feasibility spike, then implement the controlled benchmark one reviewed stage at a time.
 
 ## Problem Statement
 
 Micropayment systems cannot afford to replicate, execute, persist, and settle every very small payment as an independent on-chain transaction. Commonware's Bajillion protocol, introduced in "Keep the Change," instead accepts signed payments through an operator, accumulates cumulative payer-to-recipient obligations, and periodically certifies a compressed settlement close. Circle Gateway Nanopayments follows a related hosted pattern: signed EIP-3009 authorizations are verified off-chain and later settled in batches.
 
-The project will determine which performance gains come from ordinary group commit, which come from netting repeated obligations, and which costs are introduced by Bajillion's receipts, authenticated state, certification, and challenge support.
+The systems aim for a similar user-visible result: an agent receives fast payment confirmation while many tiny payments are settled on-chain later as a smaller artifact. They differ in what they retain, trust, and prove. The project will determine which performance gains come from ordinary batching, which come from netting repeated obligations, and which costs buy Bajillion's receipts, authenticated state, certification, and challenge support.
 
 The primary research question is:
 
-> Under identical workloads and resource limits, how do individual settlement, ordered transaction batching, plain net clearing, and Bajillion-style cumulative clearing differ in sustainable throughput, tail latency, settlement work, resource consumption, and compression, and can one profile-guided change improve the limiting stage?
+> For the same agentic nanopayment workload, how do ordinary batching and cumulative clearing differ in performance and settlement compression, and what additional cost buys each system's safety guarantees?
 
 The project does not claim to build or demonstrate a billion-TPS production payment network. Billion-scale payment demand is motivation and a modeled extrapolation, not an experimental result.
 
@@ -39,7 +39,7 @@ Commonware has published settlement-close benchmarks with up to one million acti
 
 ## What Makes This Cool
 
-The result will explain *why* a strategy wins, not merely publish a large TPS number. A four-strategy ladder isolates successive mechanisms:
+The result will explain *why* a strategy wins, not merely publish a large TPS number. A three-strategy minimum plus a gated fourth isolates successive mechanisms:
 
 1. Individual per-payment apply establishes the unbatched computational cost.
 2. Ordered batching amortizes batch-level work while retaining every transaction; a bounded durable subtest measures group-commit behavior if completed.
@@ -53,7 +53,8 @@ Commonware is recent and open enough to reproduce locally. Circle provides a rel
 ### Minimum submission
 
 - A Rust repository containing a deterministic workload generator, controlled benchmark harness, three required controlled strategies (individual apply, ordered batch apply, and plain net clearing), correctness tests, simple resource guards, and result exporters.
-- A pinned, reproducible attempt at an official Commonware benchmark entry point with a locally reduced fixture, including exact failure evidence if the target run cannot complete safely.
+- A pinned current-version smoke run through the merged Commonware crate's end-to-end tests.
+- A pinned attempt to run the unpublished legacy benchmark harness from PR #4664, clearly labeled as historical evidence rather than a benchmark for the current crate.
 - Machine-readable raw results in CSV or JSON, including configuration and environment metadata.
 - Graphs for throughput, p99 latency, settlement duration, CPU, memory, encoded artifact bytes, and compression ratio. Durable-byte graphs are required only if the durable mode is completed.
 - CPU profiles for the limiting required strategies.
@@ -93,7 +94,11 @@ Compare individual settlement, ordered batching, and plain net clearing, with na
 
 ### Approach B: Four-strategy controlled study
 
-Compare individual settlement, ordered batch/group commit, plain net clearing, and Bajillion. Add reduced Commonware replication, a Circle architecture comparison, profiles, and one bounded optimization. This was selected because it isolates the source of performance changes while retaining a connection to real systems.
+Compare individual settlement, ordered batch/group commit, plain net clearing, and Bajillion. Add reduced Commonware replication, a Circle architecture comparison, profiles, and one bounded optimization. This is the ideal trajectory, but it is too risky to make the one-week minimum because the merged crate has no benchmark target and the legacy harness uses an older API.
+
+### Selected scope: feasibility-first three-strategy minimum
+
+Ship the three controlled strategies and treat production Bajillion as a gated target. First smoke-test the current crate and attempt the legacy harness. Add a current-crate adapter only if a bounded probe shows that the store-free operator and validator helpers fit without changing their semantics.
 
 ### Approach C: Black-box product race
 
@@ -103,7 +108,7 @@ Send nominally similar requests through Commonware, Circle Gateway, and a blockc
 
 Use two explicitly separated experimental tracks.
 
-### Track 1: Controlled four-strategy benchmark
+### Track 1: Controlled mechanism benchmark
 
 All strategies consume the same immutable transaction trace and expose an asynchronous lifecycle capable of representing offered load and backpressure:
 
@@ -124,13 +129,15 @@ The strategies are:
 1. **Individual per-payment apply**: verify and apply each payment independently. It becomes individual durable settlement only in the optional shared durable mode.
 2. **Ordered batch apply**: retain and execute every payment in order while amortizing batch-level work. In the optional durable mode it also amortizes one flush across the batch, representing database group commit. In memory mode it represents classic blockchain-style ordered block execution without claiming a durability benefit.
 3. **Plain net clearing**: aggregate debits and credits into account-level deltas before one commit, without Bajillion receipts, Merkle openings, certificates, or challenge evidence.
-4. **Production Bajillion cumulative clearing**: use the pinned `commonware-clearing` implementation when it can be integrated without changing its semantics. It maintains cumulative payer-recipient state and includes its accountability machinery.
+4. **Production Bajillion cumulative clearing (gated target)**: use the pinned `commonware-clearing` implementation only when it can be integrated without changing its semantics. It maintains cumulative payer-recipient state and includes its accountability machinery.
 
 If the production crate cannot share the controlled adapter by the Day 2 integration gate, the minimum harness remains a three-strategy normalized mechanism comparison and the actual crate remains in Track 2. Bajillion joins the normalized ranking only if its supported API can disable native receipt/authenticated-state work without semantic distortion. Separately timing unavoidable work does not make it normalized. Otherwise, it appears exclusively in the native-guarantee layer. An optional simplified cumulative strategy may be added only under the name `cumulative-vector prototype`; it must not be presented as production Bajillion.
 
 ### Track 2: External implementation evidence
 
-- Before implementation planning, pin the exact Commonware commit, `commonware-clearing` version, Rust toolchain, feature flags, benchmark target, and a verified smoke command. Run that official benchmark entry point with locally reduced fixtures that fit the laptop safety budget.
+- Pin `commonware-clearing` v2026.11.0 or a documented successor, the exact Commonware commit, Rust toolchain, and feature flags. Run the merged crate's end-to-end tests as the current-version smoke check.
+- Pin and attempt the benchmark harness from closed PR #4664 (`bajillion-impl` at `dd6d60c`) with its smallest safe fixture. Label every result as legacy and unpublished because the harness was not merged and its API predates the current crate.
+- Use Linux-agent results only for build, correctness, and portability evidence. Run any headline performance measurements on the documented M4.
 - Compare scaling direction and stage timings with Commonware's published results, not raw equality with its AWS machine.
 - Describe Circle Gateway Nanopayments from primary sources: EIP-3009 authorization, off-chain balance verification, trusted execution environment, periodic batched commitment, and on-chain settlement.
 - Record that Circle publishes sub-second verification and batching claims but no reproducible maximum sustained TPS, p99-under-load, hardware, or saturation curve.
@@ -144,13 +151,12 @@ If the production crate cannot share the controlled adapter by the Day 2 integra
 The generator must produce a trace from an explicit seed and serialize the seed, generator version, account count, payment count, amount distribution, and sender-recipient distribution.
 
 **FR2: Workload families**  
-The harness must support at least:
+The minimum harness must support:
 
 - Uniform sender-recipient selection.
-- Hot-recipient skew, representing popular APIs or merchants.
 - Repeated payer-recipient pairs, representing metered sessions where cumulative clearing should compress well.
 
-Hot-payer skew is optional because Bajillion serializes each payer's cumulative state and it may reveal a distinct bottleneck.
+Hot-recipient skew is a target workload representing popular APIs or merchants. Hot-payer skew is optional because Bajillion serializes each payer's cumulative state and it may reveal a distinct bottleneck.
 
 **FR3: Shared trace replay**  
 Every strategy must process the same ordered trace. The reference ledger produces a compact ordered acceptance manifest containing payment ID, trace position, expected accept/reject decision, and only the affected payer and recipient post-balances. Periodic full-state hashes provide whole-ledger checkpoints without storing a full balance vector per payment. Each strategy must independently reproduce the decision at the same trace position rather than receiving only prefiltered valid payments.
@@ -172,8 +178,8 @@ Every run must emit a record containing commit SHA, dirty-worktree flag, Rust ve
 **FR8: Profiles**  
 The limiting workload for each required strategy must produce a CPU profile. Allocation or memory profiles are optional where macOS tooling or permissions would consume disproportionate setup time.
 
-**FR9: Commonware reproduction**  
-Target one successful reduced run through an official Commonware benchmark entry point. At minimum, record the pinned revision, version, toolchain, features, exact command, output, blocker, fixture values, and attempted fixture reductions.
+**FR9: Commonware feasibility evidence**
+Run the merged crate's end-to-end tests as the current-version smoke check and attempt the legacy PR #4664 harness separately. Record the pinned revisions, crate version, toolchain, features, exact commands, outputs, fixture values, and blockers. Never describe the legacy harness as a benchmark for the current crate.
 
 **FR10: Optimization gate**  
 No optimization begins until the correctness suite passes and baseline graphs exist. The optimization hypothesis must name the measured bottleneck and predicted metric impact before code changes.
@@ -189,6 +195,14 @@ Use a canonical encoded artifact for each controlled strategy. Report separately
 
 **FR14: Statistical protocol**  
 Use identical seeds for paired strategy comparisons. Five valid repetitions are the descriptive minimum; headline comparisons target at least 10 valid repetitions. For a comparison, compute the per-seed paired difference in the selected metric and report its median with a paired bootstrap 95% confidence interval using 10,000 resamples. Predeclare invalid runs as correctness failures, unexpected process exits, watchdog stops, background-interference flags, or configuration mismatches. Never discard a slow but otherwise valid run as an outlier; show it in raw results and sensitivity notes.
+
+### Initial controlled defaults
+
+- Use Ed25519 for the shared base-signature workload because Commonware's own tests exercise it and every strategy can perform equivalent verification.
+- Begin with 10,000 accounts, payment amounts from 1 through 100 integer units, and a deterministic trace that produces approximately 1% rejected payments.
+- Required rejection cases are insufficient funds, duplicate payment ID, and an out-of-order per-payer sequence number.
+- Start correctness and baseline measurements with one worker. Do not introduce payer partitioning until the reference ledger explicitly defines whether same-epoch incoming credits are spendable and proves that parallel execution preserves acceptance decisions.
+- Do not manufacture an in-memory batching advantage with work that only the individual strategy performs. The in-memory ordered-batch result may legitimately resemble individual apply. Attribute batching gains only to equivalent dispatch, encoding, replication, durable commit, or settlement work that is present in the compared guarantee envelope.
 
 ### Non-functional requirements
 
@@ -302,14 +316,14 @@ TPS is never reported without naming the stage and guarantee envelope.
 
 Use a staged matrix to prevent a combinatorial explosion. Only the minimum matrix is required for submission; target and stretch stages run only after the baseline report can already be produced.
 
-### Stage 0: Correctness and smoke tests
+### M0: Correctness and smoke tests
 
 - 100, 1,000, and 10,000 payments.
 - All three required strategies, plus production Bajillion only when its adapter gate passes.
 - All required invariants.
 - No performance conclusions.
 
-### Stage 1: Minimum core comparison
+### M1: Minimum core comparison
 
 - 10,000, 100,000, and, only when safe, 1,000,000 logical payments.
 - Uniform and repeated-pair workloads.
@@ -320,7 +334,7 @@ Use a staged matrix to prevent a combinatorial explosion. Only the minimum matri
 
 These are finite-trace completion benchmarks. They report completion throughput, not sustainable ingress throughput.
 
-### Stage 1B: Minimum saturation comparison
+### M1B: Minimum saturation comparison
 
 - Deterministic non-repeating uniform stream generated for the full warm-up and measurement window.
 - Worker count 1 and default batch/epoch target of 1,000.
@@ -329,22 +343,22 @@ These are finite-trace completion benchmarks. They report completion throughput,
 - Five valid repetitions are descriptive; 10 are targeted for the final paired comparison.
 - Scenario-specific p99 limit and queue-slope rule from FR6.
 
-### Stage 2: Target coverage
+### M2: Target coverage
 
 - Add production Bajillion where the adapter gate passed.
 - Add the hot-recipient workload at 100,000 payments.
 - Add worker count 4 at 100,000 payments for uniform and repeated-pair traces.
 - Run the reduced native Commonware benchmark.
 
-### Stage 3: Stretch batch and epoch sensitivity
+### M3: Stretch batch and epoch sensitivity
 
 - Batch or epoch targets of 100, 1,000, and 10,000 payments.
 - One representative 100,000-payment trace.
 - Report the throughput-latency frontier rather than selecting only the fastest point.
 
-### Stage 4: Stretch optimization evaluation
+### M4: Stretch optimization evaluation
 
-- Select one profile-supported bottleneck only if Stages 0 and 1, the report skeleton, and the native Commonware run are complete.
+- Select one profile-supported bottleneck only if M0, M1, the report skeleton, and the native Commonware evidence are complete.
 - Freeze the relevant baseline configurations before changing code.
 - Run identical seeds and configurations before and after.
 - Accept the optimization only if correctness remains unchanged and the paired 95% interval excludes zero improvement without unacceptable regression in another primary metric.
@@ -393,9 +407,15 @@ These are hypotheses, not commitments:
 
 An upstream issue or already implemented Commonware optimization is not claimed as original. The selected change must be justified by the local profile.
 
-## Circle Gateway Comparison
+## Related-System Comparison
 
-Circle Gateway Nanopayments will appear in an architecture and evidence table, not the controlled performance ranking.
+Commonware Bajillion is the primary protocol under study. Circle Gateway and TigerBeetle provide two distinct reference points. They appear in an architecture and evidence table, not as nominally equivalent entries in the controlled performance ranking.
+
+| System | Fast path | What reaches durable/on-chain settlement | Safety and trust model | Published performance evidence |
+|---|---|---|---|---|
+| Commonware Bajillion | Sender-signed cumulative state, operator verification and preconfirmation | Validator-certified close containing cumulative payer-recipient effects | Operator need not be trusted not to steal; receipts, commitments, certificates, and challenges provide accountability | Published legacy harness and paper results; no merged benchmark target for the current crate |
+| Circle Gateway Nanopayments | EIP-3009 authorization verified against a unified balance inside a hosted TEE | Periodic on-chain batch commitment covering thousands of authorizations | Non-custodial user authorization plus trust in the hosted service, TEE, and on-chain verifier | Product claims for millisecond/sub-second verification and thousands per batch; no reproducible sustained-TPS or p99-under-load result |
+| TigerBeetle | Batched double-entry transfers executed by a replicated ledger | Every transfer remains represented; replication, disk writes, and checkpoints are amortized across batches | Strongly consistent durable ledger under its replication model; no Bajillion-style receipt/challenge protocol | Open benchmark tooling and architecture claims, but different semantics and hardware prevent direct ranking |
 
 Documented properties include:
 
@@ -407,6 +427,17 @@ Documented properties include:
 - Hosted implementation with published sub-second or millisecond-level verification language, but no reproducible sustained-TPS benchmark or tail-latency curve.
 
 If a later decision authorizes low-rate testnet observation, the result is labeled client-visible latency from this location and date. It cannot establish Gateway's processing capacity.
+
+TigerBeetle is the conventional modern batching reference. Its design retains individual transfers while amortizing replication, prefetch I/O, disk writes, and checkpoints. The project may reuse methodology from the open-source `softwaremill/tb-perf` harness, including fixed-rate load, tail latency, rejection accounting, and raw-result export, but it will not add TigerBeetle as a fourth executable system during the one-week minimum.
+
+Primary research sources:
+
+- Commonware merged implementation: <https://github.com/commonwarexyz/monorepo/pull/5591>
+- Commonware legacy benchmark branch: <https://github.com/commonwarexyz/monorepo/pull/4664>
+- Circle Gateway Nanopayments architecture: <https://www.circle.com/blog/a-deep-dive-into-circle-nanopayments-gas-free-usdc-transfers>
+- Circle mainnet description and published product metrics: <https://www.circle.com/blog/nanopayments-powered-by-circle-gateway-is-now-live-on-mainnet>
+- TigerBeetle architecture: <https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/ARCHITECTURE.md>
+- Independent open benchmark harness: <https://github.com/softwaremill/tb-perf>
 
 ## One-Week Execution Plan
 
@@ -437,11 +468,10 @@ Suggested assignment prefix:
 
 > Read the complete design document for context. Implement only the named increment below. Do not begin later increments. First inspect the repository and propose the smallest compatible change. Preserve the documented machine-safety limits, run the increment's verification commands, record evidence in the checkpoint, and stop at the completion gate. If the design conflicts with Commonware's actual API, stop and report the exact conflict rather than inventing an abstraction.
 
-### Day 1: Freeze experiment and establish builds
+### Day 1: Establish the correctness foundation
 
 - Create the Rust workspace, configuration schema, trace format, result schema, and safety watchdog.
-- Verify the exact Commonware commit, crate version, Rust toolchain, features, benchmark target, and smoke command already recorded by the pre-plan feasibility spike.
-- Re-run the smallest official Commonware clearing example or benchmark under the recorded safety fixture.
+- Re-run the current-crate smoke command and legacy-harness attempt already recorded by Stage 00.
 - Record toolchain and machine metadata.
 
 **Gate:** if Commonware does not execute within four focused hours, reduce the fixture and preserve the exact failure. Do not spend the day on cloud or deployment work.
@@ -458,13 +488,13 @@ Suggested assignment prefix:
 ### Day 3: Complete the baseline harness
 
 - Add stage timing, resource sampling, deterministic scenario execution, raw-result output, and repeated-run orchestration.
-- Complete Stage 0 and an initial Stage 1 run.
+- Complete M0 and an initial M1 run.
 
 **Gate:** if baseline graphs do not exist by the end of Day 3, cut durable-storage extensions and any optional network experiment.
 
 ### Day 4: Run the controlled matrix
 
-- Execute the minimum Stage 1 matrix and safe portions of Stage 2 only after all minimum points are valid.
+- Execute the minimum M1 matrix and safe portions of M2 only after all minimum points are valid.
 - Validate every run against invariants.
 - Produce preliminary plots and identify noisy or invalid configurations.
 
@@ -498,7 +528,7 @@ The project is successful if:
 2. Every published run passes the reference-ledger invariants.
 3. Uniform and repeated-pair workloads complete at 10,000 and 100,000 payments, with 1,000,000 attempted only when prior runs stay inside safety limits.
 4. Results include stage-specific throughput, p99 latency, CPU, peak process-tree RSS, encoded artifact size, and both entry and byte compression ratios.
-5. The target is one completed official Commonware benchmark entry point with a locally reduced configuration. The minimum requires a pinned, reproducible attempt recording the exact command, output, blocker, and fixture reductions if execution remains infeasible.
+5. Commonware evidence includes a successful current-crate end-to-end smoke check plus a pinned attempt at the legacy PR #4664 harness, with the two results never conflated.
 6. The report explains which gains come from commit amortization, which come from netting, and which costs come from accountability machinery.
 7. One optimization hypothesis is written from profile evidence. Paired before/after implementation is a stretch criterion and is skipped if baseline credibility is incomplete.
 8. No required experiment exceeds the machine-safety budget or requires paid cloud resources.
@@ -507,11 +537,11 @@ Stretch success means production Bajillion joins the controlled harness and/or o
 
 ## Open Questions
 
-- The course's exact submission format and AI-assistance policy have not been provided.
-- The exact public Commonware benchmark command and smallest supported fixture must be confirmed in a short pre-plan feasibility spike before adapter types are finalized.
-- Direct integration of `commonware-clearing` into the controlled interface may be constrained by its QMDB-specific data path. Track 2 remains valid if that constraint is confirmed.
-- The class may value end-to-end system behavior differently from controlled mechanism comparison; the report should prioritize the latter unless the rubric says otherwise.
+- The merged `commonware-clearing` crate has no benchmark target. Whether its store-free operator and validator helpers fit a partial controlled adapter remains an explicit go/no-go question.
+- The validator's final QMDB apply path remains native evidence unless an equivalent storage guarantee can be provided to every controlled strategy.
 - No Circle testnet traffic is authorized by this document.
+
+No project-specific rubric, required technology, or mandated submission format is available. The project therefore uses standard performance-engineering criteria: a precise hypothesis, controlled variables, correctness validation, reproducible runs, stage-specific measurements, statistical uncertainty, profile-backed analysis, and explicit limitations. The controlled mechanism comparison is the priority; architecture discussion supports rather than replaces measured evidence.
 
 ## Distribution Plan
 
@@ -524,10 +554,10 @@ The project is a local research artifact rather than a hosted service.
 
 ## Next Steps
 
-1. Confirm the course rubric, submission format, and permitted AI assistance.
-2. Run a bounded, read-only Commonware feasibility spike to pin the revision, crate version, Rust toolchain, feature flags, official benchmark entry point, smallest safe fixture, and exact smoke command.
-3. Convert this design and the spike findings into an engineering plan with file layout, crate selection, exact commands, adapter decision, and test cases.
-4. Begin Day 1 implementation only after the plan identifies the safety watchdog mechanism and confirms whether production Bajillion can enter Track 1.
+1. Complete the redefined Stage 00: run the current merged crate's end-to-end tests and separately attempt the legacy PR #4664 harness on its smallest fixture.
+2. Decide whether the store-free current Bajillion helpers can enter a partial controlled adapter, while keeping QMDB application in the native-guarantee track.
+3. Begin the correctness foundation only after Stage 00 reaches its completion gate.
+4. Continue one reviewed increment at a time, preserving the three-strategy minimum even if Commonware integration fails.
 
 ## What I Noticed About How You Think
 
@@ -538,4 +568,4 @@ The project is a local research artifact rather than a hosted service.
 
 ## The Assignment
 
-Obtain the course rubric and write down the grading weights for implementation, experimental method, analysis, report, and presentation. This determines whether the final week should spend its last day on more measurements or clearer communication.
+Complete Stage 00 only: reproduce the current crate's end-to-end smoke tests, attempt the legacy unpublished harness, document the architecture and published evidence for Commonware, Circle, and TigerBeetle, and make a go/no-go recommendation for a partial current-Bajillion adapter. Stop before scaffolding the benchmark workspace.
