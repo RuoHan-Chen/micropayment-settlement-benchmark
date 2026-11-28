@@ -49,5 +49,5 @@ The design is the architectural source of truth. `PROGRESS.md` identifies the on
 
 ## Current Commands
 
-No Rust toolchain is pinned yet. Stage 00 must identify the compatible Commonware revision and toolchain before adding setup, build, lint, or test commands here.
+No project Rust toolchain is pinned yet. Stage 00 must verify the current Commonware crate's end-to-end test command and separately attempt the legacy PR #4664 benchmark harness before adding project setup, build, lint, or test commands here. The legacy harness must never be described as a benchmark for the current crate.
 
