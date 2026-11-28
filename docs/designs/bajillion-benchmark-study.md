@@ -550,7 +550,7 @@ The project is a local research artifact rather than a hosted service.
 - Source, checked-in scenarios, and analysis scripts live in the repository.
 - Reproduction uses documented Rust commands and a single benchmark entry point.
 - Raw results and generated graphs are stored in versioned result directories or attached to a release if their size is unsuitable for Git.
-- Stage 01 adds CI for correctness tests and bounded smoke checks after the Rust toolchain is pinned. Long performance runs stay on the documented M4 machine to avoid noisy shared runners and unexpected cost.
+- CI is out of scope for the five-day project. Correctness tests and bounded smoke checks run locally before each pull request, and long performance runs stay on the documented M4 machine.
 
 ## Next Steps
 

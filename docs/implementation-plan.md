@@ -27,7 +27,7 @@ Create only the workspace components needed for deterministic correctness:
 - Reference ledger.
 - Ordered acceptance manifest with affected-account balances and checkpoint hashes.
 - Unit and property tests at 100, 1,000, and 10,000 payments.
-- A GitHub Actions workflow that runs correctness tests and the smallest bounded smoke configuration on Linux. CI output is portability evidence, never headline performance evidence.
+- A documented local verification gate (`cargo test`, `cargo clippy`, and the smallest bounded smoke configuration) run before each pull request. No CI workflow is planned.
 
 Gate: identical traces reproduce from the same seed and the reference ledger passes conservation, rejection, duplicate, and replay invariants.
 
