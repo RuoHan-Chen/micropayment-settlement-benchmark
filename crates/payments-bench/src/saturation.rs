@@ -15,6 +15,8 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+const SCREENING_ATTEMPTS: u32 = 2;
+const RATE_MERGE_FRACTION: f64 = 0.05;
 const SAFETY_CHECK_INTERVAL: usize = 1_024;
 /// The design's minimum number of queue samples in the final window.
 const MIN_FINAL_SAMPLES: usize = 20;
@@ -532,10 +534,18 @@ impl Search<'_> {
     ) -> Option<f64> {
         let max_rate = self.max_rate();
         let mut try_rate = |rate: f64, records: &mut Vec<PointRecord>| {
-            let (record, _) = self.point(strategy, PhaseKind::Screening, rate, 0, 0);
-            on_record(&record);
-            let outcome = (record.sustainable, record.termination);
-            records.push(record);
+            // A short screening window fails on one scheduler stall, so a failing rate is
+            // tried once more and fails only if both attempts fail.
+            let mut outcome = (false, Termination::Completed);
+            for attempt in 0..SCREENING_ATTEMPTS {
+                let (record, _) = self.point(strategy, PhaseKind::Screening, rate, attempt, 0);
+                on_record(&record);
+                outcome = (record.sustainable, record.termination);
+                records.push(record);
+                if outcome.0 || outcome.1 != Termination::Completed {
+                    break;
+                }
+            }
             outcome
         };
         let mut pass = None;
@@ -615,7 +625,9 @@ impl Search<'_> {
     }
 }
 
-/// The confirmed rates: each knee scaled by each fraction, capped, sorted and deduplicated.
+/// The confirmed rates: each knee scaled by each fraction, capped and sorted. A rate within
+/// `RATE_MERGE_FRACTION` of the previous kept rate is dropped, so knees that differ only by
+/// screening noise do not multiply the confirmed points.
 pub fn confirmed_rates(knees: &[f64], fractions: &[f64], max_rate: f64) -> Vec<f64> {
     let mut rates: Vec<f64> = knees
         .iter()
@@ -627,8 +639,16 @@ pub fn confirmed_rates(knees: &[f64], fractions: &[f64], max_rate: f64) -> Vec<f
         .map(|rate| rate.clamp(1.0, max_rate))
         .collect();
     rates.sort_by(f64::total_cmp);
-    rates.dedup();
-    rates
+    let mut kept: Vec<f64> = Vec::new();
+    for rate in rates {
+        if kept
+            .last()
+            .is_none_or(|last| rate > last * (1.0 + RATE_MERGE_FRACTION))
+        {
+            kept.push(rate);
+        }
+    }
+    kept
 }
 
 #[cfg(test)]
@@ -759,5 +779,7 @@ mod tests {
     fn confirmed_rates_are_shared_sorted_and_capped() {
         let rates = confirmed_rates(&[1_000.0, 1_000.0, 2_000.0], &[0.9, 1.0], 1_900.0);
         assert_eq!(rates, vec![900.0, 1_000.0, 1_800.0, 1_900.0]);
+        let noisy = confirmed_rates(&[1_000.0, 1_020.0], &[0.5, 1.0], 5_000.0);
+        assert_eq!(noisy, vec![500.0, 1_000.0]);
     }
 }
