@@ -2,7 +2,7 @@
 
 ## Profile evidence
 
-`perf record -F 999 -g ./target/release/finite <uniform 100K, 4 strategies, 3 repetitions>` on the Linux cloud agent at commit `ee2f383` (65,812 samples; whole process, including trace signing during setup). Self-time by symbol group is in `docs/evidence/stage-07/profile-before.txt`: ed25519 curve arithmetic dominates, and SHA-256, admission bookkeeping, hashing and allocation together are a few percent.
+`perf record -F 999 -g ./target/release/finite <uniform 100K, 4 strategies, 3 repetitions>` on the Linux cloud agent at the Stage 06 commit (65,812 samples; whole process, including trace signing during setup). Self-time by symbol group is in `docs/evidence/stage-07/profile-before.txt`: ed25519 curve arithmetic dominates, and SHA-256, admission bookkeeping, hashing and allocation together are a few percent.
 
 This agrees with Stage 03: about 33 us of the roughly 35 us per payment is one `verify_strict` call, and close plus apply is under 0.1% of a run.
 

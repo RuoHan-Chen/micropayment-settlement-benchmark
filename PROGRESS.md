@@ -4,46 +4,65 @@
 
 - Design: approved, reviewed through three adversarial rounds, final review score 9/10.
 - Repository setup: complete locally.
-- Implementation: Stages 00 through 06 complete; Stage 07 (optional) not started.
+- Implementation: Stages 00 through 07 complete.
 - Authoritative benchmark machine: Apple M4, 24 GB RAM, macOS.
 
 ## Active Increment
 
-**Stage 06: report-ready evidence**
+**Stage 07: one profile-guided optimization (optional)**
 
-Status: Complete, pending PR review.
+Status: Complete, pending PR review. Result: accepted as a throughput optimization with a stated latency cost; off by default.
 
-### Objective
+### Profile and hypothesis
 
-Produce final tables and figures for throughput, p99, CPU, peak RSS, encoded bytes, entry compression and byte compression, plus the Commonware/Circle/TigerBeetle evidence table, with every reported number traceable to a scenario and raw record.
+- Profile: `sudo perf record -F 999 -g ./target/release/finite <config>` with the config `scenarios = [m1-uniform-100k]`, `bajillion = true`, `batch_size = 1000`, `warmups = 0`, `repetitions = 3`, at `ee2f383`; 65,812 samples. Self time: 92.4% ed25519 curve arithmetic and SHA-512, 2.2% SHA-256, 4.8% everything else (`docs/evidence/stage-07/profile-before.txt`). The raw `perf.data` is not checked in.
+- Hypothesis, committed in `8dad238` before the code change (`docs/evidence/stage-07/hypothesis.md`): grouping payer-signature checks with ed25519 batch verification raises the finite-trace completion rate of the three baseline strategies by at least 25% with identical decisions and balances, at the cost of higher acknowledgement latency.
+- The design's five candidates all target settlement, which the profile shows is under 5% of the run, so none was selected.
 
-### What was added
+### What was changed
 
-- `scripts/build_report.py <results-root> <output-directory>`: reads the raw `records.csv` and `points.csv` files and writes `finite-summary.{csv,md}`, `saturation-summary.{csv,md}`, `claims.csv`, `figures/finite-metrics.png` and `figures/saturation-frontier.png`. It exits non-zero if a claim references a scenario, bench config or raw file that is not checked in.
-- `report/linux-smoke/`: the generated output for the Linux smoke results. `claims.csv` holds 157 claims, each with metric, median, min, max, runs, measurement type, layer, scenario file, bench config, raw file, record filter, commit, hardware and OS.
-- `docs/report.md`: method, result tables with claim ids, figures, findings, the published-evidence table (source, hardware, stage measured, guarantee envelope), limitations and the M4 commands.
+- `Admission::verify_many`: `ed25519_dalek::verify_batch` over a group, with a per-signature `verify_strict` pass when the group fails.
+- `Strategy::verify_many` and `Strategy::submit_verified`, with defaults that keep the old path. Implemented by `individual`, `ordered-batch` and `net-clearing`. `bajillion-partial` is unchanged and runs only at group size 1.
+- `verify_batches` in finite bench configs (default `[1]`) and a `verify_batch` column in every record. Each repetition runs every strategy at every group size in one shuffled order, so before and after share the binary, seeds and scenarios.
+- `bench/m4-verify-batch.toml` and `scripts/analyze_verify_batch.py`.
+- Unchanged: reference ledger, settlement, close boundaries, worker count (1), the saturation harness.
+
+### Result (Linux cloud agent; smoke evidence only)
+
+`m4-verify-batch` at `4145f0e`: 120 records, all valid against the reference ledger, peak RSS 0.03 GiB. Group size 1 against 64, 10 paired repetitions per cell, full table in `docs/evidence/stage-07/paired-summary.md`.
+
+| Metric (uniform 100K, individual) | Group 1 | Group 64 | Mean paired difference (95% half-width) |
+|---|---:|---:|---:|
+| Completion payments/s | 30,020 | 72,501 | +42,515 (514) |
+| CPU s per 1M accepted | 34.16 | 14.13 | about -20 |
+| Submit p50, us | 32.3 | 854.5 | about +821 |
+| Submit p99, us | 45.1 | 1,103.1 | +1,041 (39) |
+| Settlement bytes per accepted | 96.0 | 96.0 | 0 |
+
+- All six scenario and strategy cells improve by 42,150 to 42,563 payments/s (about 2.4 times); every interval excludes zero. The hypothesis threshold of 25% is exceeded.
+- Regression, as predicted: a payment waits for its whole group, so median submit latency rises about 26 times and p99 about 24 times. p99 stays near 1.1 ms, under the 10 ms saturation limit.
+- These are finite-trace completion rates on a closed loop. The change was not run through the open-loop saturation harness, so no sustainable-rate claim is made for it.
 
 ### Completion gate
 
-Every headline claim maps to a checked-in scenario and raw-result record. Met for the Linux smoke results: every row of the measured tables in `docs/report.md` carries a claim id present in `claims.csv`. No M4 headline claim exists yet.
+Met: correctness unchanged on all 120 runs and the paired 95% interval excludes zero improvement. The latency increase is material, so the change is reported as a throughput and latency trade, not a free improvement, and is off by default.
 
-### Verification (Linux cloud agent; smoke evidence only)
+### Verification
 
 ```sh
-python3 scripts/build_report.py results/linux-smoke report/linux-smoke
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+./target/release/finite bench/m4-verify-batch.toml results/linux-smoke/m4-verify-batch
+python3 scripts/analyze_verify_batch.py results/linux-smoke/m4-verify-batch/records.csv 1 64
 git diff --check
 ```
 
-- `build_report.py`: exit 0, 157 claims, no missing files. All 17 claim ids used in `docs/report.md` exist in `claims.csv`.
-- No Rust code changed. Format, clippy and `git diff --check` clean; `cargo test --workspace`: 38 passed, 0 failed.
-- No new benchmark was run; the report uses `m1-1m` (commit `5b923fe`), `m3-bajillion` (`d3e55b3`) and `m1b-saturation` (`7b2f60c`).
+40 tests passed, 0 failed.
 
 ### Non-goals
 
-- No new measurements, no M4 results, no optimization, no CPU profiles.
+- No second optimization, no group-size sweep, no saturation run of the grouped path, no M4 results, no change to the Bajillion adapter.
 
 ## Completed Increments
 
@@ -77,6 +96,9 @@ git diff --check
   - `crates/payments-commonware`: `BajillionPartial` over `commonware-clearing` `=2026.11.0` (`Request::verify`, `Verified::admit`, `State::acknowledge`, `Close::assemble`, `Close::check`, `Flow::settle`). No QMDB, certificates, receipts or challenges.
   - Decision: `bajillion-partial` is a normalized-mechanism result only. No native-guarantee timing: `Checked::settle` and `Proposal::apply` need QMDB stores and the crate ships no benchmark; the legacy harness hard-codes 16 workers.
   - `m3-bajillion` at `d3e55b3`: 80 valid records, peak RSS 0.10 GiB. At 100K payments `bajillion-partial` completes at 12,658/s (uniform, 132.3 bytes per accepted) and 20,608/s (repeated pairs, 13.8 bytes per accepted); the other three complete at about 29,000/s.
+
+- Stage 06 (Linux cloud agent; smoke evidence only):
+  - `scripts/build_report.py`, `report/linux-smoke/` (summaries, two figures, `claims.csv` with 157 claims) and `docs/report.md`. Every measured row carries a claim id that maps to a scenario, bench config and raw file.
 
 ## Deviations
 
@@ -117,6 +139,13 @@ git diff --check
   - The report's finite tables use the 10K and 100K rows from `m3-bajillion` (which reran the three baseline strategies beside the adapter) and not from `m1-core`; the two agree within noise.
   - The design's M2 items (hot-recipient workload, 4 workers) and M3 batch-size sweep were not run and are absent from the report.
 
+- Stage 07:
+  - Started before an M4 report exists, at the user's request to implement every stage; the plan says to start it once the report is viable.
+  - The selected bottleneck is not one of the design's five optimization candidates, because the profile shows they target less than 5% of the run.
+  - Before and after are two settings of one binary, not two commits. This keeps pairs interleaved in one process.
+  - For group sizes above 1, `submit_seconds` is the run minus close and apply time, and every submit latency counts from the start of its group.
+  - `docs/report.md` and `report/linux-smoke` were not regenerated and do not include this result.
+
 ## Risks
 
 - `commonware-clearing` is ALPHA; pin commit `40723078` and expect API breaks on upgrade.
@@ -134,7 +163,10 @@ git diff --check
 - Only the uniform arrival process is tested. Bursty arrivals would lower the sustainable rate for every strategy.
 - `bajillion-partial` omits the QMDB settle and apply steps and certificates, so its numbers understate a full validator and must not be read as Bajillion's performance.
 - `commonware-clearing` is ALPHA; the adapter is pinned to `=2026.11.0` and may not compile against later releases.
+- Batch verification is not bit-for-bit `verify_strict`: a crafted signature with small-order components could pass a group check and fail a strict check. Honest signatures and the generator's forgeries behave identically. Do not enable grouping where strict rejection of such encodings matters.
+- With grouped verification a group containing one bad signature is verified twice, so an attacker who can inject bad signatures removes the gain.
+- Grouping was measured on a closed loop. Under open-loop arrival a group also waits to fill, which adds latency at low load unless a timeout is added.
 
 ## Recommended Next Increment
 
-Rerun the report inputs on the Apple M4 (commands in `docs/report.md`) and regenerate `report/m4`. Stage 07 (one profile-guided optimization) is optional and should start only once the M4 report is viable.
+All planned stages are complete on Linux. Rerun the report inputs and `bench/m4-verify-batch.toml` on the Apple M4 (commands in `docs/report.md` and above), regenerate `report/m4`, and only then state headline numbers.
