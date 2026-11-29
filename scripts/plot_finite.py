@@ -79,7 +79,7 @@ def main():
     fig.savefig(output / "finite-overview.png", dpi=120)
 
     with open(output / "summary.csv", "w", newline="") as handle:
-        writer = csv.writer(handle)
+        writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(["metric", "scenario", "strategy", "runs", "median", "min", "max"])
         writer.writerows(summary)
     print(f"wrote {output / 'finite-overview.png'} and {output / 'summary.csv'}")

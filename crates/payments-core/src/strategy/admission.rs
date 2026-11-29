@@ -169,4 +169,39 @@ mod tests {
             assert_eq!(grouped.admitted_balances(), single.admitted_balances());
         }
     }
+
+    /// Known limit of the grouped path: a payer who adds a low-order point to `R` gets a
+    /// signature that `verify_strict` always rejects but batch verification accepts about half
+    /// the time. Grouped verification is therefore not decision-equivalent on adversarial input.
+    #[test]
+    fn grouped_verification_can_accept_a_signature_the_per_payment_path_rejects() {
+        use curve25519_dalek::constants::{ED25519_BASEPOINT_POINT, EIGHT_TORSION};
+        use curve25519_dalek::scalar::Scalar;
+        use sha2::{Digest, Sha512};
+
+        let scenario = scenario();
+        let mut payment = TraceGenerator::new(&scenario).next().unwrap();
+        let key = &crate::trace::derive_signing_keys(&scenario)[payment.payer as usize];
+        let message = payment.signing_message();
+        let nonce = Scalar::from(7u64);
+        let commitment = (ED25519_BASEPOINT_POINT * nonce + EIGHT_TORSION[4]).compress();
+        let challenge = Scalar::from_hash(
+            Sha512::new()
+                .chain_update(commitment.as_bytes())
+                .chain_update(key.verifying_key().as_bytes())
+                .chain_update(message),
+        );
+        let response = nonce + challenge * key.to_scalar();
+        payment.signature[..32].copy_from_slice(commitment.as_bytes());
+        payment.signature[32..].copy_from_slice(response.as_bytes());
+
+        let mut single = Admission::new(&scenario);
+        assert_eq!(
+            single.admit(&payment),
+            Decision::Rejected(Reason::InvalidSignature)
+        );
+        let grouped = Admission::new(&scenario);
+        let accepted = (0..64).any(|_| grouped.verify_many(std::slice::from_ref(&payment))[0]);
+        assert!(accepted, "batch verification never accepted the signature");
+    }
 }

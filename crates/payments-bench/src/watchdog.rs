@@ -55,9 +55,18 @@ impl Watchdog {
         }
     }
 
-    /// Starts a new peak-memory window and returns the previous peak.
+    /// Starts a new peak-memory window and returns the previous peak. Memory is also read here,
+    /// so a window shorter than the sampling interval still reports a value.
     pub fn take_peak_rss(&self) -> u64 {
-        self.peak_rss.swap(0, Ordering::Relaxed)
+        let pid = Pid::from_u32(std::process::id());
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            false,
+            ProcessRefreshKind::nothing().with_memory(),
+        );
+        let now = system.process(pid).map_or(0, |process| process.memory());
+        self.peak_rss.swap(0, Ordering::Relaxed).max(now)
     }
 
     pub fn over_limit(&self) -> bool {

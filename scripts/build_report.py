@@ -31,6 +31,9 @@ ROOT = Path(__file__).resolve().parent.parent
 STRATEGIES = ["individual", "ordered-batch", "net-clearing", "bajillion-partial"]
 # Finite runs, later entries win when a scenario appears twice.
 FINITE_RUNS = ["m1-core", "m1-1m", "m3-bajillion"]
+# Runs reported outside the main finite table (close-size sweep, grouped verification, protocol
+# comparison). Each gets claim rows only, keyed by run, close size and verification group size.
+EXTRA_RUNS = ["m3-close-100", "m3-close-10000", "m3-close-100000", "m4-verify-batch", "m5-protocols"]
 SATURATION_RUN = "m1b-saturation"
 METRICS = [
     ("completion_payments_per_second", "Completion rate (accepted/s)", "thr", 0),
@@ -61,12 +64,21 @@ def scale(metric, value):
     return value / 2**20 if metric == "peak_rss_bytes" else value
 
 
-def sustainable_rates(points):
-    """Returns {strategy: {repetition: highest sustainable offered rate, 0 if none}}."""
+def passes(row, strict):
+    """FR6 uses the strict queue rule (95% upper bound of the queue slope at most zero).
+    The harness's own `sustainable` flag uses a relaxed rule (bound within a tolerance)."""
+    if not strict:
+        return row["sustainable"] == "true"
+    return all(row[field] == "true" for field in
+               ("pass_correctness", "pass_p99", "pass_final_queue", "pass_queue_slope_strict"))
+
+
+def sustainable_rates(points, strict):
+    """Returns {strategy: {repetition: highest passing offered rate, 0 if none}}."""
     rates = defaultdict(dict)
     for row in points:
         best = rates[row["strategy"]].setdefault(int(row["repetition"]), 0.0)
-        if row["sustainable"] == "true":
+        if passes(row, strict):
             rates[row["strategy"]][int(row["repetition"])] = max(best, float(row["offered_rate"]))
     return rates
 
@@ -88,12 +100,44 @@ def finite(results):
 
 
 def layer(strategy):
-    return "normalized-mechanism (partial)" if strategy == "bajillion-partial" else "normalized-mechanism"
+    # The design admits a strategy to the normalized layer only with its receipt, signature and
+    # certificate work disabled. `bajillion-partial` keeps operator countersignatures and the
+    # validator's signed-close check, and `gateway-model` keeps its enclave re-check.
+    if strategy == "bajillion-partial":
+        return "native-guarantee (partial: accountability work kept; no QMDB, certificates or challenges)"
+    if strategy == "gateway-model":
+        return "native-guarantee (local model, not Circle Gateway)"
+    return "normalized-mechanism"
+
+
+def extra_claims(results):
+    claims = []
+    for run in EXTRA_RUNS:
+        path = results / run / "records.csv"
+        if not path.exists():
+            continue
+        by_key = defaultdict(list)
+        for row in read(path):
+            if row["valid"] == "true" and row["termination"] == "completed":
+                by_key[(row["scenario"], row["strategy"], row["batch_size"], row.get("verify_batch", "1"))].append(row)
+        for (scenario, strategy, batch, group), rows in sorted(by_key.items()):
+            claim = f"X-{run}-{scenario.removeprefix('m1-')}-{strategy}-close{batch}-verify{group}"
+            for metric, _, short, digits in METRICS:
+                digits = max(digits, 2)
+                samples = [scale(metric, float(row[metric])) for row in rows]
+                median = statistics.median(samples)
+                claims.append([f"{claim}-{short}", metric, f"{median:.{digits}f}", f"{min(samples):.{digits}f}",
+                               f"{max(samples):.{digits}f}", len(rows), "finite-trace completion", layer(strategy),
+                               f"scenarios/{scenario}.toml", f"bench/{run}.toml", relative(path),
+                               f"scenario={scenario}, strategy={strategy}, batch_size={batch}, "
+                               f"verify_batch={group}, valid=true",
+                               one(rows, "commit")[:12], one(rows, "hardware"), one(rows, "os")])
+    return claims
 
 
 def write_table(path, header, rows):
     with open(path.with_suffix(".csv"), "w", newline="") as handle:
-        writer = csv.writer(handle)
+        writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(header)
         writer.writerows(rows)
     with open(path.with_suffix(".md"), "w") as handle:
@@ -157,8 +201,8 @@ def main():
     axes.flat[-1].axis("off")
     axes.flat[-1].legend(*axes.flat[0].get_legend_handles_labels(), loc="center", fontsize=10)
     any_rows = next(iter(groups.values()))[0]
-    fig.suptitle("Finite-trace completion (not sustainable throughput); normalized mechanism, in-memory, 1 worker, "
-                 "batch 1,000. bajillion-partial omits QMDB and certificates.\nBars: median, whiskers: min/max. "
+    fig.suptitle("Finite-trace completion (not sustainable throughput); in-memory, 1 worker, batch 1,000. Baselines are "
+                 "normalized-mechanism; bajillion-partial keeps its signature work (partial native-guarantee, no QMDB).\nBars: median, whiskers: min/max. "
                  f"{one(any_rows, 'hardware')}, {one(any_rows, 'os')}", fontsize=10)
     fig.tight_layout()
     fig.savefig(output / "figures" / "finite-metrics.png", dpi=120)
@@ -167,29 +211,41 @@ def main():
     if points_path.exists():
         points = [row for row in read(points_path) if row["phase"] == "confirmed"]
         raw = relative(points_path)
-        rates = sustainable_rates(points)
-        baseline = rates["individual"]
+        strict_rates = sustainable_rates(points, True)
+        relaxed_rates = sustainable_rates(points, False)
+        top = max(float(row["offered_rate"]) for row in points)
         table = []
         for strategy in STRATEGIES:
-            if strategy not in rates:
+            if strategy not in strict_rates:
                 continue
-            values = rates[strategy]
-            differences = [values[rep] - baseline[rep] for rep in sorted(values) if rep in baseline]
-            mean, half = interval(differences)
-            half = half or 0.0
-            median = statistics.median(values.values())
-            claim = f"S-{strategy}"
-            table.append([claim, strategy, len(values), f"{median:.0f}", f"{min(values.values()):.0f}",
-                          f"{max(values.values()):.0f}", f"{mean:+.0f}", f"{half:.0f}"])
             rows = [row for row in points if row["strategy"] == strategy]
-            claims.append([claim, "sustainable_offered_rate", f"{median:.0f}", f"{min(values.values()):.0f}",
-                           f"{max(values.values()):.0f}", len(values), "open-loop sustainable rate", layer(strategy),
-                           f"scenarios/{one(rows, 'scenario')}.toml", f"bench/{SATURATION_RUN}.toml", raw,
-                           f"phase=confirmed, strategy={strategy}; highest rate per repetition with sustainable=true",
-                           one(rows, "commit")[:12], one(rows, "hardware"), one(rows, "os")])
+            at_top = [row for row in rows if float(row["offered_rate"]) == top]
+            common = ["open-loop saturation", layer(strategy),
+                      f"scenarios/{one(rows, 'scenario')}.toml", f"bench/{SATURATION_RUN}.toml", raw]
+            tail = [one(rows, "commit")[:12], one(rows, "hardware"), one(rows, "os")]
+            line = [f"S-{strategy}", strategy, len(strict_rates[strategy])]
+            for name, rates, strict, rule in (
+                    ("strict", strict_rates, True, "FR6: correctness, p99, final queue and pass_queue_slope_strict"),
+                    ("relaxed", relaxed_rates, False, "relaxed queue rule: sustainable=true")):
+                values = rates[strategy].values()
+                median = statistics.median(values)
+                passed = sum(passes(row, strict) for row in at_top)
+                line += [f"{median:.0f}", f"{sum(passes(row, strict) for row in rows)} of {len(rows)}",
+                         f"{passed} of {len(at_top)}"]
+                claims.append([f"S-{strategy}-{name}-rate", f"median_highest_passing_rate_{name}", f"{median:.0f}",
+                               f"{min(values):.0f}", f"{max(values):.0f}", len(values)] + common +
+                              [f"phase=confirmed, strategy={strategy}; highest rate per repetition, {rule}; "
+                               "0 means no rate passed"] + tail)
+                claims.append([f"S-{strategy}-{name}-top", f"runs_passing_at_{top:.0f}_{name}", passed, "", "",
+                               len(at_top)] + common +
+                              [f"phase=confirmed, strategy={strategy}, offered_rate={top:.0f}; {rule}"] + tail)
+            table.append(line)
         write_table(output / "saturation-summary",
-                    ["claim", "strategy", "repetitions", "median sustainable rate (payments/s)", "min", "max",
-                     "mean difference vs individual", "95% half-width"], table)
+                    ["claim", "strategy", "repetitions",
+                     "FR6 strict: median highest passing rate (0 = none)", "FR6 strict: points passing",
+                     f"FR6 strict: runs passing at {top:.0f}/s",
+                     "relaxed rule: median highest passing rate", "relaxed rule: points passing",
+                     f"relaxed rule: runs passing at {top:.0f}/s"], table)
 
         fig, axis = plt.subplots(figsize=(8, 5))
         for strategy in STRATEGIES:
@@ -216,8 +272,9 @@ def main():
         fig.tight_layout()
         fig.savefig(output / "figures" / "saturation-frontier.png", dpi=120)
 
+    claims += extra_claims(results)
     with open(output / "claims.csv", "w", newline="") as handle:
-        writer = csv.writer(handle)
+        writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(["claim", "metric", "median", "min", "max", "runs", "measurement", "layer", "scenario_file",
                          "bench_config", "raw_file", "record_filter", "commit", "hardware", "os"])
         writer.writerows(claims)

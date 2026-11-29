@@ -161,8 +161,8 @@ Blog post "Keep the Change", AWS c8a.4xlarge (16 vCPU), 1M live accounts, 512-re
 **Base's on-chain ceiling** (Base docs):
 
 - 200 ms blocks.
-- A 40,000,000 gas limit per block, so 200,000,000 gas/s at the limit and 40,000,000 gas/s at the fee-market target.
-- **Estimate:** a plain ERC-20 transfer costs on the order of 50k gas. That gives about 4,000 TPS at the gas limit and about 800 TPS at the target. One on-chain transfer per payment can't come close to a million per second.
+- A 40,000,000 gas limit per block, so 200,000,000 gas/s at the limit.
+- **Estimate:** a plain ERC-20 transfer costs on the order of 50k gas. That gives about 4,000 TPS at the gas limit. One on-chain transfer per payment can't come close to a million per second.
 
 **Why Bajillion changes the equation:**
 

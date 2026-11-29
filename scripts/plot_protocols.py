@@ -110,7 +110,7 @@ def write_summary(rows, out):
               "seconds", "low_seconds", "high_seconds", "cpu_seconds_per_million", "p99_ms",
               "settlement_bytes_per_payment", "peak_rss_mib", "runs", "source"]
     with open(out / "summary.csv", "w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
+        writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore", lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
 

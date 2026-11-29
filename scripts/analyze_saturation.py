@@ -59,7 +59,7 @@ def main():
             accepted[key] = float(row["accepted_per_second"])
 
     with open(output / "sustainable.csv", "w", newline="") as handle:
-        writer = csv.writer(handle)
+        writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(["strategy", "repetitions", "median_offered_rate", "min", "max",
                          "median_accepted_per_second", "mean_difference_vs_individual",
                          "difference_95_half_width"])
@@ -73,7 +73,7 @@ def main():
                              "" if half_width is None else half_width])
 
     with open(output / "confirmed-points.csv", "w", newline="") as handle:
-        writer = csv.writer(handle)
+        writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(["strategy", "offered_rate", "runs", "sustainable_runs",
                          "median_p99_ms", "median_final_queue_fraction",
                          "median_slope_upper_95"])

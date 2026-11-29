@@ -3,17 +3,16 @@
 
 Usage: analyze_verify_batch.py <records.csv> <before> <after>
 Pairs runs by (scenario, strategy, repetition) and prints a Markdown table of medians and the
-mean paired difference with its 95% t-interval half-width.
+median paired difference with a paired bootstrap 95% interval (10,000 resamples, fixed seed),
+as the design's statistical protocol (FR14) requires.
 """
 import csv
-import math
+import random
 import statistics
 import sys
 from collections import defaultdict
 
-# Two-sided 95% Student t critical values by degrees of freedom.
-T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306,
-       9: 2.262, 10: 2.228, 14: 2.145, 19: 2.093, 29: 2.045}
+RESAMPLES = 10_000
 METRICS = [
     ("completion_payments_per_second", "completion payments/s"),
     ("cpu_seconds_per_million_accepted", "CPU s per 1M accepted"),
@@ -33,8 +32,8 @@ def main():
     print(f"records: {len(rows)}, invalid: {len(invalid)}, "
           f"peak RSS GiB: {max(float(row['peak_rss_bytes']) for row in rows) / 2**30:.2f}\n")
     print(f"| scenario | strategy | metric | pairs | median at {before} | median at {after} "
-          "| mean paired difference | 95% half-width | excludes zero |")
-    print("|---|---|---|---:|---:|---:|---:|---:|---|")
+          "| median paired difference | bootstrap 95% low | bootstrap 95% high | excludes zero |")
+    print("|---|---|---|---:|---:|---:|---:|---:|---:|---|")
     groups = defaultdict(list)
     for (scenario, strategy, _), by_size in pairs.items():
         if before in by_size and after in by_size:
@@ -44,11 +43,12 @@ def main():
             a = [float(x[field]) for x, _ in runs]
             b = [float(y[field]) for _, y in runs]
             diffs = [y - x for x, y in zip(a, b)]
-            half = T95[len(diffs) - 1] * statistics.stdev(diffs) / math.sqrt(len(diffs))
-            mean = statistics.mean(diffs)
+            rng = random.Random(f"{scenario}/{strategy}/{field}")
+            medians = sorted(statistics.median(rng.choices(diffs, k=len(diffs))) for _ in range(RESAMPLES))
+            low, high = medians[int(0.025 * RESAMPLES)], medians[int(0.975 * RESAMPLES) - 1]
             print(f"| {scenario} | {strategy} | {label} | {len(diffs)} | {statistics.median(a):,.2f} "
-                  f"| {statistics.median(b):,.2f} | {mean:+,.2f} | {half:,.2f} "
-                  f"| {'yes' if abs(mean) > half else 'no'} |")
+                  f"| {statistics.median(b):,.2f} | {statistics.median(diffs):+,.2f} | {low:+,.2f} | {high:+,.2f} "
+                  f"| {'yes' if low > 0 or high < 0 else 'no'} |")
     return 1 if invalid else 0
 
 
