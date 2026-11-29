@@ -63,12 +63,12 @@ fn execute() -> Result<bool, Box<dyn Error>> {
         all_valid &= scenario_records.iter().all(|record| record.valid);
         records.extend(scenario_records);
         // Partial results survive a later stop.
-        write_records(&output, &records)?;
+        write_records(&output, "records", &records)?;
         if !all_valid {
             break;
         }
     }
-    write_records(&output, &records)?;
+    write_records(&output, "records", &records)?;
     std::fs::copy(&config_path, output.join("bench.toml"))?;
     eprintln!("wrote {} records to {}", records.len(), output.display());
     Ok(all_valid)

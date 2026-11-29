@@ -1,4 +1,4 @@
-use crate::finite::Record;
+use serde::Serialize;
 use serde_json::Value;
 use std::error::Error;
 use std::fs::File;
@@ -18,11 +18,15 @@ fn csv_field(value: &Value) -> String {
     }
 }
 
-/// Writes one JSON object per line and the same records as CSV with a header row.
-pub fn write_records(directory: &Path, records: &[Record]) -> Result<(), Box<dyn Error>> {
+/// Writes `<stem>.jsonl` (one JSON object per line) and `<stem>.csv` with a header row.
+pub fn write_records<T: Serialize>(
+    directory: &Path,
+    stem: &str,
+    records: &[T],
+) -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(directory)?;
-    let mut jsonl = BufWriter::new(File::create(directory.join("records.jsonl"))?);
-    let mut csv = BufWriter::new(File::create(directory.join("records.csv"))?);
+    let mut jsonl = BufWriter::new(File::create(directory.join(format!("{stem}.jsonl")))?);
+    let mut csv = BufWriter::new(File::create(directory.join(format!("{stem}.csv")))?);
     let mut header: Option<Vec<String>> = None;
     for record in records {
         let value = serde_json::to_value(record)?;

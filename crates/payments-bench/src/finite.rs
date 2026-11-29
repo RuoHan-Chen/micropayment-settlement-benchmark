@@ -74,7 +74,7 @@ pub struct Record {
 }
 
 #[allow(unsafe_code)]
-fn process_cpu_seconds() -> f64 {
+pub(crate) fn process_cpu_seconds() -> f64 {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
     // SAFETY: `usage` points to writable storage of the right size, and getrusage fills it.
     let usage = unsafe {

@@ -17,3 +17,7 @@ toml = "0.8"
 [[bin]]
 name = "finite"
 path = "src/bin/finite.rs"
+
+[[bin]]
+name = "saturation"
+path = "src/bin/saturation.rs"
