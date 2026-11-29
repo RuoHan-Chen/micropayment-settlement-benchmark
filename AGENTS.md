@@ -57,7 +57,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run --release -p payments-core --bin smoke -- scenarios/smoke.toml
 cargo run --release -p payments-core --bin smoke -- scenarios/m0-uniform-10k.toml
+cargo run --release -p payments-core --bin replay -- scenarios/m0-uniform-10k.toml --batch-size 100
+cargo run --release -p payments-core --bin replay -- scenarios/m0-repeated-pairs-10k.toml --batch-size 100
 ```
+
+`smoke` checks the reference ledger; `replay` checks every strategy against it. Both exit nonzero on a correctness failure.
 
 Commonware evidence command verified in Stage 00 (full, non-sparse checkout of Commonware at `40723078231ef912d06e98f88583467d8a845585`):
 
