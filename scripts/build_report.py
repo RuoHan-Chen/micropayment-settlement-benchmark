@@ -33,7 +33,8 @@ STRATEGIES = ["individual", "ordered-batch", "net-clearing", "bajillion-partial"
 FINITE_RUNS = ["m1-core", "m1-1m", "m3-bajillion"]
 # Runs reported outside the main finite table (close-size sweep, grouped verification, protocol
 # comparison). Each gets claim rows only, keyed by run, close size and verification group size.
-EXTRA_RUNS = ["m3-close-100", "m3-close-10000", "m3-close-100000", "m4-verify-batch", "m5-protocols"]
+EXTRA_RUNS = ["m3-close-100", "m3-close-10000", "m3-close-100000", "m4-verify-batch", "m5-protocols",
+              "m2-hot-recipient"]
 SATURATION_RUN = "m1b-saturation"
 METRICS = [
     ("completion_payments_per_second", "Completion rate (accepted/s)", "thr", 0),
