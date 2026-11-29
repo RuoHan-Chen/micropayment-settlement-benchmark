@@ -36,6 +36,8 @@ FINITE_RUNS = ["m1-core", "m1-1m", "m3-bajillion"]
 EXTRA_RUNS = ["m3-close-100", "m3-close-10000", "m3-close-100000", "m4-verify-batch", "m5-protocols",
               "m2-hot-recipient"]
 SATURATION_RUN = "m1b-saturation"
+# Saturation runs of the partial Bajillion adapter and the local Circle-style model.
+PROTOCOL_SATURATION_RUNS = ["m6-saturation-protocols", "m6-saturation-protocols-close100"]
 METRICS = [
     ("completion_payments_per_second", "Completion rate (accepted/s)", "thr", 0),
     ("submit_p99_us", "Submit p99 (us)", "p99", 1),
@@ -207,6 +209,39 @@ def main():
                  f"{one(any_rows, 'hardware')}, {one(any_rows, 'os')}", fontsize=10)
     fig.tight_layout()
     fig.savefig(output / "figures" / "finite-metrics.png", dpi=120)
+
+    # Saturation runs of the non-baseline strategies: pass counts and median p99 per offered rate.
+    table = []
+    for run in PROTOCOL_SATURATION_RUNS:
+        path = results / run / "points.csv"
+        if not path.exists():
+            continue
+        groups = defaultdict(list)
+        for row in read(path):
+            groups[(row["strategy"], row["phase"], float(row["offered_rate"]))].append(row)
+        for (strategy, phase, rate), rows in sorted(groups.items()):
+            p99 = [float(row["latency_p99_ms"]) for row in rows if row["latency_p99_ms"]]
+            strict = sum(passes(row, True) for row in rows)
+            relaxed = sum(passes(row, False) for row in rows)
+            median = f"{statistics.median(p99):.2f}" if p99 else ""
+            claim = f"P-{run}-{strategy}-{phase}-{rate:.0f}"
+            table.append([claim, run, one(rows, "batch_size"), strategy, phase, f"{rate:.0f}", len(rows),
+                          f"{strict} of {len(rows)}", f"{relaxed} of {len(rows)}",
+                          f"{sum(row['pass_p99'] == 'true' for row in rows)} of {len(rows)}", median])
+            common = ["open-loop saturation", layer(strategy), f"scenarios/{one(rows, 'scenario')}.toml",
+                      f"bench/{run}.toml", relative(path)]
+            selector = f"phase={phase}, strategy={strategy}, offered_rate={rate:.0f}"
+            tail = [one(rows, "commit")[:12], one(rows, "hardware"), one(rows, "os")]
+            claims.append([f"{claim}-strict", "runs_passing_fr6", strict, "", "", len(rows)] + common +
+                          [selector + "; FR6 strict"] + tail)
+            if p99:
+                claims.append([f"{claim}-p99", "latency_p99_ms", median, f"{min(p99):.2f}", f"{max(p99):.2f}",
+                               len(p99)] + common + [selector] + tail)
+    if table:
+        write_table(output / "saturation-protocols-summary",
+                    ["claim", "run", "payments per close", "strategy", "phase", "offered rate (payments/s)",
+                     "runs", "FR6 strict: runs passing", "relaxed rule: runs passing", "runs within p99 limit",
+                     "median p99 (ms)"], table)
 
     points_path = results / SATURATION_RUN / "points.csv"
     if points_path.exists():

@@ -9,6 +9,45 @@
 
 ## Active Increment
 
+**Missing runs: hot-recipient workload and saturation of the non-baseline strategies (requested by the owner; not a plan stage)**
+
+Status: Complete, pending PR review. Linux smoke evidence only; nothing was run on the M4.
+
+Scope stated before editing: add the design's hot-recipient workload (M2), run it on all five local strategies, and run the open-loop saturation harness on `bajillion-partial` and the local Circle-style model (`gateway-model`). Non-goals: no change to FR6, the p99 limit or any strategy; no optimization (the close-only parallel work is a separate PR by another session); no traffic to Circle.
+
+Guesses (owner asleep):
+- Hot-recipient parameters: 10 hot payees receive 80% of payments, payers uniform. The design names the workload without parameters.
+- The saturation config gained `baselines`, `bajillion` and `gateway_model` switches; the existing configs keep their behaviour through defaults.
+- After close size 1,000 failed, a second run at close size 100 was added instead of raising the 10 ms p99 limit.
+- Two confirm fractions (50% and 80% of each screening knee) instead of four, to fit the run time.
+
+Results:
+- **Hot recipient, 100K payments, finite-trace completion (not sustainable throughput), 25 valid records at a clean commit.** Medians of 5: individual 29,431/s, ordered-batch 28,528/s, net-clearing 29,327/s, `gateway-model` 15,721/s, `bajillion-partial` 12,804/s. Settlement bytes per payment: 96.0, 96.0, 22.8, 22.9, 132.3. Hot payees shrink the net-clearing output (22.8 against 36.2 on uniform) but not the Bajillion close (132.3 on both), because its rows follow payers and the payers are still uniform. Claim rows `X-m2-hot-recipient-*`.
+- **Saturation, close size 1,000 (`m6-saturation-protocols`): no rate passes.** At the lowest screened rate (1,419/s) p99 was 27 ms for `bajillion-partial` and 32 to 237 ms for `gateway-model`, against the 10 ms limit, while p50 stayed below 3 ms. Inference, not profiled: the close runs on the admission path and delays the payments that arrive during it.
+- **Saturation, close size 100 (`m6-saturation-protocols-close100`): 59 points, all correct, clean commit, peak RSS 1.17 GiB. No design-compliant sustainable rate: 0 of 40 confirmed runs pass FR6.** Under the harness's relaxed queue rule (a labelled deviation), `bajillion-partial` passed 5, 4, 4, 4 of 5 at 2,379, 3,806, 6,728 and 10,765 payments/s and `gateway-model` passed 5, 4, 5, 4 of 5. Median p99 was 2.7 to 3.7 ms. The failures are single runs with p99 of 34 to 1,625 ms at unrelated rates, which points to stalls on this shared VM, not to a capacity limit. The screening knees (4,758/s and 13,456/s) are therefore also unreliable. Table: `report/linux-smoke/saturation-protocols-summary.md`; claim rows `P-*`.
+
+Bajillion optimization candidates (assessment only; nothing implemented here):
+- **Parallel close verification:** in progress in a separate PR by another session. Viable in principle, since the validator's per-row signature checks are independent; must stay within the 4-worker M4 cap.
+- **Close off the admission path:** the close-size-1,000 result suggests the close blocks arrivals. Not measured; needs a profile first.
+- **Grouped signature verification:** already rejected by the design's gate (p99 regression; batch verification accepts signatures the strict check rejects).
+- **Smaller closes:** a configuration choice, not an optimization; it trades p99 for settlement bytes (see the close-size sweep).
+
+Risks: saturation points come from a shared 8-CPU VM with visible stalls; five repetitions, not the ten of the headline target; the hot-recipient parameters are this project's choice.
+
+Commands (benchmarks from a clean worktree):
+
+```sh
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+./target/release/finite bench/m2-hot-recipient.toml results/linux-smoke/m2-hot-recipient
+./target/release/saturation bench/m6-saturation-protocols.toml results/linux-smoke/m6-saturation-protocols
+./target/release/saturation bench/m6-saturation-protocols-close100.toml results/linux-smoke/m6-saturation-protocols-close100
+python3 scripts/build_report.py results/linux-smoke report/linux-smoke
+```
+
+Recommended next increment: rerun everything on the M4; decide whether to revise FR6's queue rule, since a flat queue fails it as written.
+
+## Previous Increment
+
 **Review corrections (requested by the owner's reviewer; not a plan stage)**
 
 Status: Complete, pending PR review.
