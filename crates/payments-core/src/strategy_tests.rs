@@ -26,7 +26,14 @@ fn signed(scenario: &Scenario, id: u64, payer: u32, payee: u32, amount: u64, seq
 #[test]
 fn every_strategy_reproduces_the_reference_at_all_sizes_and_workloads() {
     for payments in [100, 1_000, 10_000] {
-        for workload in [Workload::Uniform, Workload::RepeatedPairs { pairs: 100 }] {
+        for workload in [
+            Workload::Uniform,
+            Workload::RepeatedPairs { pairs: 100 },
+            Workload::HotRecipient {
+                recipients: 3,
+                hot_share_ppm: 800_000,
+            },
+        ] {
             let scenario = scenario(17, 128, payments, workload);
             let reference = run(&scenario);
             for batch_size in [1, 7, 100, 1_000] {

@@ -4,7 +4,6 @@ use payments_bench::saturation::{
     calibrate, confirmed_rates, PointRecord, SaturationConfig, Search, Stream,
 };
 use payments_bench::watchdog::Watchdog;
-use payments_core::strategy;
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -83,7 +82,10 @@ fn execute() -> Result<bool, Box<dyn Error>> {
         environment: &environment,
         watchdog: &watchdog,
     };
-    let mut strategies = strategy::all(&stream.scenario);
+    let mut strategies = config.strategies(&stream);
+    if strategies.is_empty() {
+        return Err("the configuration selects no strategy".into());
+    }
     let mut records = Vec::new();
     let mut samples = Vec::new();
     let mut knees = Vec::new();

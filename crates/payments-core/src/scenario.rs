@@ -23,6 +23,12 @@ pub enum Workload {
     RepeatedPairs {
         pairs: u32,
     },
+    /// Uniform payers. A payment goes to one of the first `recipients` accounts with
+    /// probability `hot_share_ppm`, and to a uniform payee otherwise.
+    HotRecipient {
+        recipients: u32,
+        hot_share_ppm: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +123,22 @@ impl Scenario {
             return Err(ScenarioError(format!(
                 "rejection_ppm must be at most {MAX_REJECTION_PPM}"
             )));
+        }
+        if let Workload::HotRecipient {
+            recipients,
+            hot_share_ppm,
+        } = &self.workload
+        {
+            if *recipients == 0 || *recipients >= self.accounts {
+                return Err(ScenarioError(
+                    "hot_recipient needs between 1 and accounts - 1 recipients".to_string(),
+                ));
+            }
+            if *hot_share_ppm > MAX_REJECTION_PPM {
+                return Err(ScenarioError(
+                    "hot_share_ppm must be at most 1000000".to_string(),
+                ));
+            }
         }
         if let Workload::RepeatedPairs { pairs } = &self.workload {
             if *pairs == 0 {

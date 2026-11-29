@@ -61,6 +61,15 @@ fn repeated_pair_trace_matches_reference() {
 }
 
 #[test]
+fn hot_recipient_trace_matches_reference() {
+    let workload = Workload::HotRecipient {
+        recipients: 5,
+        hot_share_ppm: 800_000,
+    };
+    replay_matches(&scenario(workload, 2_000), 100);
+}
+
+#[test]
 fn single_payment_closes_match_reference() {
     replay_matches(&scenario(Workload::Uniform, 300), 1);
 }
