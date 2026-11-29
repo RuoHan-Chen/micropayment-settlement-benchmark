@@ -1,6 +1,6 @@
 # Review of Stages 00 to 07
 
-Purpose: check whether the work supports its conclusions and whether the findings are worth presenting. All numbers are Linux cloud-agent smoke results; none is an M4 headline number.
+Purpose: check whether the work supports its conclusions and whether the findings are worth presenting. All numbers are from the Linux cloud-agent VM, which the owner accepted as the study's benchmark machine on 2026-11-29; none is an M4 number.
 
 ## Verdict
 

@@ -1,6 +1,6 @@
 # Class Report: Where Does the Cost of a Micropayment Go?
 
-All measurements are from a shared Linux VM (Intel Xeon, 8 logical CPUs, Ubuntu 22.04, release build, one worker). They are smoke results. Rerun the commands in `docs/report.md` on the Apple M4 before quoting any number as a headline result. The course rubric was never provided, so the structure below is a proposal to adapt.
+All measurements are from a shared Linux VM (Intel Xeon, 8 logical CPUs, Ubuntu 22.04, release build, one worker). By the owner's decision these are the study's results; no Apple M4 rerun is required. The VM is shared, so quote every number with that machine description. The course rubric was never provided, so the structure below is a proposal to adapt.
 
 ## One-paragraph summary
 
@@ -111,6 +111,6 @@ Backup material for questions: the saturation frontier (`report/linux-smoke/figu
 
 ## Before submitting
 
-1. Rerun on the M4 and regenerate the figures (`docs/report.md`, plus `bench/m3-close-*.toml` and `bench/m4-verify-batch.toml`, then `python3 scripts/plot_class.py results/m4 report/m4/class`).
+1. State the machine with every number: a shared Linux VM with 8 logical CPUs. An M4 rerun is optional (`docs/report.md`).
 2. Check the course's AI-assistance policy and rubric, and state how this work was produced.
 3. Read `docs/review.md` for the weaknesses a grader is most likely to raise.

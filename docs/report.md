@@ -1,6 +1,6 @@
 # Micropayment Settlement Strategies: Results Report
 
-Status: all measurements below are **Linux cloud-agent smoke results** (Intel Xeon, 8 logical CPUs, 31.3 GiB RAM, Ubuntu 22.04, rustc 1.95.0, release build). They are not headline results. Headline numbers must come from the Apple M4 with 24 GB RAM; the commands to produce them are in [Reproducing on the M4](#reproducing-on-the-m4).
+Status: all measurements below are **Linux cloud-agent smoke results** (Intel Xeon, 8 logical CPUs, 31.3 GiB RAM, Ubuntu 22.04, rustc 1.95.0, release build). By the owner's decision of 2026-11-29 these are the study's results; an Apple M4 rerun is optional, and its commands are in [Reproducing on the M4](#reproducing-on-the-m4). The directory name `results/linux-smoke` is kept from before that decision.
 
 Every number in the measured tables carries a claim id. `report/linux-smoke/claims.csv` maps each id to its scenario file, bench configuration, raw result file, record filter, commit and hardware. `scripts/build_report.py` regenerates the tables, figures and claim map from the raw records.
 
@@ -92,7 +92,7 @@ Circle Gateway was never load-tested.
 
 ## Limitations
 
-- **Hardware.** Everything measured here ran on a shared Linux VM. Treat the numbers as smoke evidence until rerun on the M4.
+- **Hardware.** Everything measured here ran on a shared Linux VM. The VM's CPUs and disk are shared with other tenants, which shows up as occasional stalls in the saturation runs.
 - **No native-guarantee timing.** `Checked::settle` and `Proposal::apply` need Commonware's QMDB stores and runtime, and the published crate ships no benchmark. The legacy harness hard-codes 16 workers, above this project's 4-worker cap. `bajillion-partial` must not be read as Bajillion's performance.
 - **Adapter simplifications.** Simulated senders are given the reference decisions to build valid requests (before timing); the adapter checks the Bajillion state signature, not the trace signature; it builds the payment matrix twice per close.
 - **One worker, in memory.** No durable storage, so batching's main real-world saving (fewer flushes) is not exercised. No concurrency.
@@ -101,6 +101,8 @@ Circle Gateway was never load-tested.
 - **Five repetitions** per point; the design targets ten for final paired comparisons.
 
 ## Reproducing on the M4
+
+Optional. Keep M4 results in `results/m4`, separate from the VM's.
 
 ```sh
 cargo build --release

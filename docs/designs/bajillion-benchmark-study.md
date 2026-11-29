@@ -6,12 +6,14 @@ Repo: `payments`
 Status: APPROVED
 Mode: Builder
 
+> **Scope change, 2026-11-29 (owner decision).** The study's results are the measurements from the Linux cloud-agent VM (shared, Intel Xeon, 8 logical CPUs, 31 GiB RAM). The Apple M4 rerun is no longer required. Statements below that reserve headline measurements for the M4 are superseded; the machine-safety budget still applies to any run, and the 4-worker cap still applies on the M4. All other rules (FR6, FR14, comparison layers) are unchanged.
+
 ## TL;DR
 
 - Compare individual apply, ordered batching, and plain net clearing under controlled Rust workloads; add production Bajillion only if a time-boxed adapter probe succeeds.
 - Study Commonware Bajillion, Circle Gateway Nanopayments, and TigerBeetle as three ways to reach fast payment acknowledgement with different trust, safety, and settlement guarantees.
 - The minimum one-week submission is three controlled strategies, current-Commonware smoke evidence, a legacy-harness attempt, correctness checks, stage-specific metrics, graphs, and a report.
-- Runs stay local on the Apple M4 with strict memory, disk, duration, concurrency, and cooldown limits; no paid cloud is required.
+- Runs stay local (originally the Apple M4; since the 2026-11-29 scope change, the Linux cloud-agent VM) with strict memory, disk, duration, concurrency, and cooldown limits; no paid cloud is required.
 - Next: run the bounded Commonware feasibility spike, then implement the controlled benchmark one reviewed stage at a time.
 
 ## Problem Statement
@@ -137,7 +139,7 @@ If the production crate cannot share the controlled adapter by the Day 2 integra
 
 - Pin `commonware-clearing` v2026.11.0 or a documented successor, the exact Commonware commit, Rust toolchain, and feature flags. Run the merged crate's end-to-end tests as the current-version smoke check.
 - Fetch closed PR #4664 through `refs/pull/4664/head` and pin commit `dd6d60c`. Run its `publication.py` wrapper with `--workers 4` and the smallest safe fixture. Do not invoke the direct `cargo bench` path, which hard-codes 16 worker threads and exceeds this project's four-worker safety cap. If the wrapper cannot exercise the required path, stop and record the 16-thread requirement as an unexecuted safety deviation. Label every result as legacy and unpublished because the harness was not merged and its API predates the current crate.
-- Use Linux-agent results only for build, correctness, and portability evidence. Run any headline performance measurements on the documented M4.
+- Superseded 2026-11-29: Linux-agent results are the study's measurements. Report them with the machine description and its noise limits.
 - Compare scaling direction and stage timings with Commonware's published results, not raw equality with its AWS machine.
 - Describe Circle Gateway Nanopayments from primary sources: EIP-3009 authorization, off-chain balance verification, trusted execution environment, periodic batched commitment, and on-chain settlement.
 - Record that Circle publishes sub-second verification and batching claims but no reproducible maximum sustained TPS, p99-under-load, hardware, or saturation curve.
@@ -377,7 +379,7 @@ These are finite-trace completion benchmarks. They report completion throughput,
 
 ## Machine-Safety Budget
 
-Target machine: Apple M4 with 24 GB RAM running macOS.
+Target machine: originally the Apple M4 with 24 GB RAM running macOS; since 2026-11-29 the Linux cloud-agent VM. The budget below applies to both.
 
 - Target maximum summed process-tree RSS: 12 GiB, with earlier termination on sustained memory pressure or rapid swap growth.
 - Maximum benchmark temporary storage: 20 GiB.
@@ -550,7 +552,7 @@ The project is a local research artifact rather than a hosted service.
 - Source, checked-in scenarios, and analysis scripts live in the repository.
 - Reproduction uses documented Rust commands and a single benchmark entry point.
 - Raw results and generated graphs are stored in versioned result directories or attached to a release if their size is unsuitable for Git.
-- CI is out of scope for the five-day project. Correctness tests and bounded smoke checks run locally before each pull request, and long performance runs stay on the documented M4 machine.
+- CI is out of scope for the five-day project. Correctness tests and bounded smoke checks run locally before each pull request, and long performance runs stay on the documented benchmark machine (the Linux VM since 2026-11-29).
 
 ## Next Steps
 
