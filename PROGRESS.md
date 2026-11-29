@@ -4,14 +4,14 @@
 
 - Design: approved, reviewed through three adversarial rounds, final review score 9/10.
 - Repository setup: complete locally.
-- Implementation: not started.
+- Implementation: Stage 00 complete; Stage 01 not started.
 - Authoritative benchmark machine: Apple M4, 24 GB RAM, macOS.
 
 ## Active Increment
 
 **Stage 00: feasibility and related-systems spike**
 
-Status: Not started.
+Status: Complete, pending PR review. Evidence: `docs/stage-00-evidence.md`.
 
 ### Objective
 
@@ -45,8 +45,27 @@ Record all of:
 ## Completed Increments
 
 - Repository design and agent execution contract.
+- Stage 00 (Linux cloud agent; smoke and feasibility evidence only):
+  - `cargo test -p commonware-clearing --locked -j 4` at Commonware `40723078` with rustc 1.99.1: exit 0; 56 unit, 61 end-to-end and 1 doc-test passed; wall time 3:18; peak RSS 0.91 GiB.
+  - Legacy PR #4664 at `dd6d60c`: `publication.py plan --workers 4 ...` exited 0. No execution mode is safe, because every one reaches `fixtures.rs:36` `WORKERS = 16`.
+  - Three-system evidence table and architecture primer written.
+  - Adapter decision: GO for a partial adapter covering `Request::verify`, `Verified::admit`, `Receipt::issue`, `Close::assemble` and `Close::check`. `Checked::settle` and `Checked::apply` use QMDB and stay in the native track.
 
 ## Deviations
 
+- Stage 00 ran on a Linux cloud agent, not the M4. No headline numbers were produced.
+- The current-crate tests need a full (non-sparse) workspace checkout; the first sparse attempt failed with a missing `actor/Cargo.toml`.
+- The legacy harness was not executed. Its 16-worker requirement is recorded as an unexecuted safety deviation.
+- The preliminary finding that validator settle is store-free was wrong. `Checked::settle` stages QMDB batches.
+
 - The merged current Commonware crate has no official clearing benchmark target. Stage 00 now uses current end-to-end tests for smoke evidence and the unmerged PR #4664 harness only for labeled historical replication.
 
+## Risks
+
+- `commonware-clearing` is ALPHA; pin commit `40723078` and expect API breaks on upgrade.
+- No published operator acknowledgement-throughput number exists, so the external comparison relies on settlement-stage timings only.
+- The partial adapter excludes QMDB, so its results must be labeled normalized-mechanism rather than native-guarantee.
+
+## Recommended Next Increment
+
+Stage 01: workspace and correctness foundation. Pin a Rust toolchain of 1.95 or newer in `rust-toolchain.toml`, then add the trace generator, reference ledger, and local verification gate.
