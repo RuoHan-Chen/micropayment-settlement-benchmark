@@ -4,34 +4,41 @@
 
 - Design: approved, reviewed through three adversarial rounds, final review score 9/10.
 - Repository setup: complete locally.
-- Implementation: Stages 00 through 04 complete; Stage 05 not started.
+- Implementation: Stages 00 through 05 complete; Stage 06 not started.
 - Authoritative benchmark machine: Apple M4, 24 GB RAM, macOS.
 
 ## Active Increment
 
-**Stage 04: minimum saturation and analysis**
+**Stage 05: native Commonware evidence**
 
 Status: Complete, pending PR review.
 
 ### Objective
 
-Offer load on an open-loop schedule and find, for each strategy, the highest confirmed rate that meets the FR6 sustainability criteria.
+Preserve the Stage 00 native evidence, add the partial Bajillion adapter if the store-free helpers fit, and decide which comparison layer Bajillion belongs to.
 
 ### What was added
 
-- `crates/payments-bench/src/saturation.rs` and the `saturation` binary.
-- Stream: one deterministic non-repeating trace sized for the longest phase at the highest rate (capped at 10M payments). Every point uses a prefix of it, so all strategies and rates see the same payments. Reference decisions are computed once before timing.
-- Scheduler: payment `i` is due at `i / rate` on a monotonic clock. One worker spins until the next payment is due, submits it, and closes and applies when `batch_size` accepted payments are pending. Latency is acknowledgement time minus scheduled time, so time spent queued counts.
-- Unfinished payments count as slower than every finished one. If the p99 rank falls on an unfinished payment, p99 is recorded as empty and the point fails.
-- Queue depth (arrived minus processed) is sampled every `queue_sample_interval_ms`. The final window is the last 25% of the measurement interval and must hold at least 20 samples; the slope is a least-squares fit with a one-sided 95% upper bound.
-- Search: a short closed-loop calibration sets the rate ceiling (1.5 times the calibrated rate). Screening doubles the rate from ceiling/32 until a point fails, then bisects four times. Confirmed rates are 50%, 70%, 80% and 90% of each strategy's screening knee, merged when within 5%, and every strategy runs every confirmed rate five times in a fresh random order per repetition.
-- Per point: all Stage 03 environment fields, offered/acknowledged/accepted counts, p50/p95/p99/max latency, final and maximum queue depth, slope and bound, each criterion as its own pass flag, CPU seconds and peak RSS. `queue.csv` holds every queue sample of the confirmed points.
-- `scripts/analyze_saturation.py` writes `sustainable.csv` (per-strategy sustainable rate and the paired difference against `individual` with a 95% interval), `confirmed-points.csv` and `saturation-overview.png`.
-- Configs: `bench/m1b-saturation.toml`, `bench/m1b-near-knee.toml`, `bench/m1b-smoke.toml`; scenario `scenarios/m1b-uniform-stream.toml`.
+- `crates/payments-commonware`: `BajillionPartial`, a `payments_core::Strategy` built on `commonware-clearing`, `commonware-cryptography`, `commonware-parallel` and `commonware-codec`, all pinned to `=2026.11.0` (upstream commit `40723078`, ALPHA).
+- What runs through the crate's own functions:
+  - sender: `Request::states` and `States::sign`, once per payment, before timing;
+  - operator, per payment (`submit`): `Request::verify`, `Verified::admit`, `State::acknowledge`;
+  - operator, per close (`close`): `Close::assemble` over each payer's latest signed row;
+  - validator, per close (`apply`): `Close::check` against the previous checkpoint, then `Flow::settle` per touched account.
+- One harness close is one Bajillion epoch. The duplicate, sequence and funds rules are admission policy and reuse `payments_core`'s `Admission` (now public, with `admit_with` taking the authorization check), so decisions match the reference ledger.
+- `Artifact::Held`: the adapter keeps the signed `Close` and reports its entry count (matrix cells) and `encode_size()` bytes.
+- `bajillion = true` in a finite-bench config adds the adapter. Configs: `bench/m3-bajillion.toml`, `bench/m3-smoke.toml`.
+
+### Comparison-layer decision
+
+- `bajillion-partial` joins the controlled comparison as a **normalized-mechanism** result only. It is never a native-guarantee result and must be labeled as partial in every table and plot.
+- Native-guarantee track: no timing was produced. The reproducible native evidence stays the Stage 00 result (118 current-crate tests pass at `40723078`). Documented blockers:
+  - `Checked::settle` and `Proposal::apply` need QMDB `Balances` and `Payouts` stores on a Commonware runtime; the published crate ships no benchmark for them.
+  - The legacy PR #4664 harness (`dd6d60c`) hard-codes 16 workers (`fixtures.rs:36`), above the 4-worker cap, and uses an older API.
 
 ### Completion gate
 
-Confirmed sustainable-throughput points for the three required strategies with paired evidence and no correctness failures. Met on the Linux cloud agent as smoke evidence; the M4 run is still required for headline numbers.
+Reproducible native results or a documented blocker, plus an explicit comparison-layer decision. Met: blocker and decision above; the partial adapter matches the reference ledger.
 
 ### Verification (Linux cloud agent, Intel Xeon, 8 logical CPUs, 31.3 GiB, rustc 1.95.0; smoke evidence only)
 
@@ -39,31 +46,33 @@ Confirmed sustainable-throughput points for the three required strategies with p
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo run --release -p payments-bench --bin saturation -- bench/m1b-smoke.toml /tmp/payments-sat-smoke
-./target/release/saturation bench/m1b-near-knee.toml results/linux-smoke/m1b-near-knee
-./target/release/saturation bench/m1b-saturation.toml results/linux-smoke/m1b-saturation
-python3 scripts/analyze_saturation.py results/linux-smoke/m1b-saturation results/linux-smoke/m1b-saturation/analysis
+./target/release/finite bench/m3-smoke.toml /tmp/payments-m3-smoke
+./target/release/finite bench/m3-bajillion.toml results/linux-smoke/m3-bajillion
 git diff --check
 ```
 
-- Format, clippy and `git diff --check`: clean. `cargo test --workspace`: 33 passed, 0 failed (6 new saturation tests).
-- `m1b-saturation` at clean commit `7b2f60c`: 104 points (44 screening, 60 confirmed), all `completed`, zero correctness failures, peak RSS 0.18 GiB.
-- Screening knees: individual 29,868/s, ordered-batch 29,868/s, net-clearing 28,602/s. Confirmed rates: 14,301, 20,021, 22,882 and 25,742 payments/s.
-- Sustainable offered rate over five paired repetitions (uniform, in-memory, 1 worker, batch 1,000, p99 limit 10 ms). Linux smoke numbers, not headline results:
+- Format, clippy and `git diff --check`: clean. `cargo test --workspace`: 38 passed, 0 failed (5 new adapter tests: uniform, repeated pairs, one-payment closes, a close refused against a wrong checkpoint, a request refused for another epoch).
+- `m3-bajillion` at clean commit `d3e55b3`: 80 records, all `completed` and valid (decisions and final hash equal the reference), peak RSS 0.10 GiB.
+- Medians over five repetitions (in-memory, 1 worker, batch 1,000). Finite-trace completion rates, not sustainable throughput; Linux smoke numbers:
 
-| Strategy | Median | Min | Max | Mean difference vs individual (95% interval) |
-|---|---:|---:|---:|---:|
-| individual | 25,742 | 22,882 | 25,742 | n/a |
-| ordered-batch | 25,742 | 22,882 | 25,742 | +572 (plus or minus 1,588) |
-| net-clearing | 25,742 | 20,021 | 25,742 | -572 (plus or minus 2,971) |
+| Scenario | Strategy | Completion payments/s | Submit p99 (us) | Settlement bytes per accepted |
+|---|---|---:|---:|---:|
+| uniform 100K | individual | 28,623 | 47.7 | 96.0 |
+| uniform 100K | ordered-batch | 28,945 | 47.2 | 96.0 |
+| uniform 100K | net-clearing | 29,390 | 46.1 | 36.2 |
+| uniform 100K | bajillion-partial | 12,658 | 60.9 | 132.3 |
+| repeated pairs 100K | individual | 28,703 | 47.4 | 96.0 |
+| repeated pairs 100K | ordered-batch | 29,171 | 46.6 | 96.0 |
+| repeated pairs 100K | net-clearing | 29,669 | 45.7 | 4.0 |
+| repeated pairs 100K | bajillion-partial | 20,608 | 60.0 | 13.8 |
 
-- Finding: the three strategies sustain the same rate. Both paired intervals include zero, and the median is the highest rate confirmed (90% of the knee), so the true limit lies between 25,742/s and the knee near 29,900/s. This matches Stage 03: the signature check sets the service time and the settlement strategy does not move it in memory.
-- 46 of 60 confirmed points are sustainable. 10 fail only the p99 limit; the other 4 also fail the slope bound, and 2 of those the final-queue limit. The failures are scattered across rates (for example net-clearing passes 3 of 5 at 14,301/s and 4 of 5 at 22,882/s), which points to host stalls rather than load.
-- `m1b-near-knee` (first run, 75 points, clean commit `b160108`): confirmed only at 90%, 95% and 100% of the knee. 11 of 45 points passed, with no monotonic relation to rate. Kept as evidence that p99 this close to capacity is governed by host jitter on this VM.
+- Where the time goes for `bajillion-partial` at 100K: submit 4.45 s on both workloads (about 30% above the other strategies: one state-signature check plus one operator countersignature per payment). Validator check plus settle is 3.14 s on uniform and 0.33 s on repeated pairs; close assembly is 0.20 s and 0.02 s.
+- Finding: the close carries one signed row per active payer, so its cost follows active payers and distinct pairs, not payments. On uniform nearly every payment has its own payer (98,994 cells for 98,994 payments), so the validator re-checks almost one signature per payment and the close is larger than the raw payments. On repeated pairs 100 payers cover 1,000 payments per close (9,930 cells in total) and the close is 7 times smaller than the raw payments.
+- The 10K scenarios give the same picture (12,593/s uniform, 20,746/s repeated pairs).
 
 ### Non-goals
 
-- No concurrency above one worker, durable storage, Commonware adapter, CPU profiles, optimization or CI.
+- No QMDB stores, certificates, ledger contract, receipts, challenges, deposits or withdrawals. No saturation run for the adapter, no concurrency above one worker, no optimization.
 
 ## Completed Increments
 
@@ -86,6 +95,12 @@ git diff --check
 - Stage 03 (Linux cloud agent; smoke evidence only):
   - `finite` harness with watchdog, JSONL/CSV records and plots. `m1-core` 60 records and `m1-1m` 30 records, all valid, peak RSS 0.22 GiB.
   - All three strategies complete at about 30K accepted/s (uniform and repeated pairs, 1M payments). Net clearing settles 36 bytes per accepted payment on uniform and 4 on repeated pairs, against 96 for the other two. See `results/linux-smoke/plots/summary.csv`.
+
+- Stage 04 (Linux cloud agent, rustc 1.95.0; smoke evidence only):
+  - Open-loop saturation harness (`crates/payments-bench/src/saturation.rs`, `saturation` binary), `scripts/analyze_saturation.py`, configs `bench/m1b-*.toml`.
+  - `m1b-saturation` at `7b2f60c`: 104 points (44 screening, 60 confirmed), all completed, zero correctness failures, peak RSS 0.18 GiB.
+  - Screening knees: individual 29,868/s, ordered-batch 29,868/s, net-clearing 28,602/s. Median sustainable rate 25,742 payments/s for all three (p99 limit 10 ms); paired differences against individual are +572 (plus or minus 1,588) and -572 (plus or minus 2,971), both including zero.
+  - 46 of 60 confirmed points sustainable. `m1b-near-knee` (confirmed at 90-100% of the knee) passed 11 of 45 points at random and is kept as evidence.
 
 ## Deviations
 
@@ -113,6 +128,14 @@ git diff --check
 
 - The merged current Commonware crate has no official clearing benchmark target. Stage 00 now uses current end-to-end tests for smoke evidence and the unmerged PR #4664 harness only for labeled historical replication.
 
+- Stage 05:
+  - Stage 00 named `Receipt::issue` as part of the adapter. The adapter uses `State::acknowledge` (the operator's countersignature) instead and issues no receipts, because receipts open matrix cells of an already posted close and belong to the challenge path.
+  - The simulated senders are given the reference decisions and the batch size, so each request extends the payer's last acknowledged state and restarts after each close. A real sender learns this from the operator's acknowledgement. Requests are built before timing.
+  - The payer's authorization is its Bajillion state signature under a Commonware ed25519 key derived from the account index. The trace's own payment signature is not checked by this adapter, so a trace with invalid trace signatures would not be rejected the same way; current scenarios contain none.
+  - `Close::check` consumes the close and keeps the checked matrix private, so `apply` also calls `Close::matrix` to build the next checkpoint. The validator therefore builds the matrix twice per close, which a QMDB-backed validator would not.
+  - The checkpoint's balances root is a zero placeholder and payouts stay at genesis: no QMDB database exists in this adapter. `Close::check` does not read either.
+  - `signature_verifications` in the records counts admission calls, not the validator's row checks.
+
 ## Risks
 
 - `commonware-clearing` is ALPHA; pin commit `40723078` and expect API breaks on upgrade.
@@ -128,7 +151,9 @@ git diff --check
 - Submit latency is service time per payment on a closed loop. It is not latency under load; Stage 04 measures that from scheduled send times.
 - Saturation p99 on a shared VM is sensitive to host stalls: at 90% load a stall takes about nine times its length to drain. Expect cleaner results on the M4, and rerun a point before reading meaning into a single failure.
 - Only the uniform arrival process is tested. Bursty arrivals would lower the sustainable rate for every strategy.
+- `bajillion-partial` omits the QMDB settle and apply steps and certificates, so its numbers understate a full validator and must not be read as Bajillion's performance.
+- `commonware-clearing` is ALPHA; the adapter is pinned to `=2026.11.0` and may not compile against later releases.
 
 ## Recommended Next Increment
 
-Stage 05: native Commonware evidence. Integrate the partial Bajillion adapter over the store-free helpers if it fits without semantic distortion, keep QMDB application in the native-guarantee track, and record an explicit comparison-layer decision.
+Stage 06: report-ready evidence. Rerun `bench/m1-core.toml`, `bench/m1b-saturation.toml` and `bench/m3-bajillion.toml` on the Apple M4 for headline numbers.
