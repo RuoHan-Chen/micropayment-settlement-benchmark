@@ -89,4 +89,4 @@ Commonware evidence command verified in Stage 00 (full, non-sparse checkout of C
 cargo test -p commonware-clearing --locked -j 4
 ```
 
-Do not run the legacy PR #4664 execution modes or its direct `cargo bench` path: they use 16 hard-coded worker threads. The legacy harness must never be described as a benchmark for the current crate.
+Do not run the legacy PR #4664 execution modes or its direct `cargo bench` path on the Apple M4: they use 16 hard-coded worker threads. On the Linux cloud-agent VM only, use `scripts/run_commonware_legacy.sh`. The legacy harness must never be described as a benchmark for the current crate.

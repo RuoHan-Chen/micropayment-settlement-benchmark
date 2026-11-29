@@ -9,6 +9,46 @@
 
 ## Active Increment
 
+**Review corrections (requested by the owner's reviewer; not a plan stage)**
+
+Status: Complete, pending PR review.
+
+Scope stated before editing: confirm each reviewer finding against code and raw data, then correct claims, labels, scripts and evidence. Where a number misses a design rule, the claim is corrected and the rule is kept. Non-goals: no change to the design, the saturation rule in the harness, or the raw saturation data; no M4 runs. Guess (owner asleep): corrections are one PR on top of the stack, not edits to each stage branch, to avoid rebasing eight stacked branches.
+
+| # | Finding | Confirmed | Correction |
+|---|---|---|---|
+| 1 | 25,742/s fails FR6 | Yes: 0 of 15 runs at 25,742/s and 1 of 60 confirmed points pass FR6 (2 of 60 pass its slope condition) | Reports state no sustainable rate. `build_report.py` reports the strict rule first and the relaxed rule as a labelled deviation |
+| 2 | `bajillion-partial` mislabelled normalized-mechanism | Yes | Relabelled partial native-guarantee in code comments, claim map, reports; comparisons marked not like for like |
+| 3 | Close sweep: no claims, dirty worktree, 3 repetitions, no warm-up | Yes | Rerun at a clean commit with 5 repetitions and one warm-up; claim rows `X-m3-close-*` added |
+| 4 | Grouped verification misses the bar; equivalence unproven | Yes. New test builds a signature that `verify_strict` rejects and batch verification accepts | Reported as a rejected optimization; stays off by default |
+| 5 | Mean and t-interval instead of median and bootstrap | Yes | `analyze_verify_batch.py` now uses the median paired difference with a 10,000-resample paired bootstrap |
+| 6 | No raw profile behind 92.4% | Yes, raw data was not kept | Profile rerun with command and `perf report` output checked in: 96.1% |
+| 7 | CRLF in generated CSVs | Yes | Writers use LF; files regenerated |
+| 8 | Committed `.pyc` | Yes | Removed; `__pycache__/` ignored |
+| 9 | Smoke run records peak RSS 0 | Yes: runs shorter than the 100 ms sampling interval | `take_peak_rss` also reads memory when called |
+| 10 | "40,000,000 gas/s fee-market target" | Could not verify it | Sentence and the derived 800 TPS removed from the primer in this stack. PR #6 belongs to another session and was not touched |
+
+Commands:
+
+```sh
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace   # 47 passed
+for n in 100 10000 100000; do ./target/release/finite bench/m3-close-$n.toml results/linux-smoke/m3-close-$n; done   # from a clean worktree
+python3 scripts/build_report.py results/linux-smoke report/linux-smoke
+python3 scripts/analyze_verify_batch.py results/linux-smoke/m4-verify-batch/records.csv 1 64 > docs/evidence/stage-07/paired-summary.md
+python3 scripts/plot_class.py results/linux-smoke report/linux-smoke/class
+```
+
+Risks and open items:
+
+- The project has no sustainable-throughput result. A queue rule that a flat queue can pass needs a design decision by the owner.
+- `commonware-clearing` has no supported switch for its signature work, so Bajillion cannot enter the normalized layer.
+- The saturation raw records keep the harness's `sustainable` flag, which uses the relaxed rule. Read `pass_queue_slope_strict` for FR6.
+- The rerun profile includes trace signing during setup.
+
+Recommended next increment: owner decision on the FR6 queue rule, then M4 reruns.
+
+## Previous Increment (Stage 08)
+
 **Stage 08: measured cross-protocol comparison (requested after the class report; not in the original plan)**
 
 Status: Complete, pending PR review.
@@ -52,14 +92,14 @@ Deviations and risks:
 
 Recommended next increment: rerun `bench/m5-protocols.toml` and `scripts/run_tigerbeetle.sh` on the M4 (not the Commonware legacy harness).
 
-## Previous Increment
+## Earlier Increment
 
 **Review and class report (requested after Stage 07; not a stage in the implementation plan)**
 
 Status: Complete, pending PR review.
 
 - `docs/review.md`: what holds up, what is weaker than it looks, and which findings are worth presenting.
-- Close-size sweep, the design's M3 batch-size item: `bench/m3-close-{100,10000,100000}.toml`, 3 repetitions, no warmup. 72 records at the Stage 07 commit, all valid. With `m3-bajillion` (1,000) this gives four close sizes. Settlement bytes per accepted payment at 100K payments:
+- Close-size sweep, the design's M3 batch-size item: `bench/m3-close-{100,10000,100000}.toml`, rerun in review with 5 repetitions and one warm-up at a clean commit, 120 records, all valid (the first sweep had 3 repetitions, no warm-up and a dirty worktree). With `m3-bajillion` (1,000) this gives four close sizes. Settlement bytes per accepted payment at 100K payments:
 
 | Workload | Strategy | 100 | 1,000 | 10,000 | 100,000 |
 |---|---|---:|---:|---:|---:|
@@ -108,20 +148,20 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
 - Stage 04 (Linux cloud agent, rustc 1.95.0; smoke evidence only):
   - Open-loop saturation harness (`crates/payments-bench/src/saturation.rs`, `saturation` binary), `scripts/analyze_saturation.py`, configs `bench/m1b-*.toml`.
   - `m1b-saturation` at `7b2f60c`: 104 points (44 screening, 60 confirmed), all completed, zero correctness failures, peak RSS 0.18 GiB.
-  - Screening knees: individual 29,868/s, ordered-batch 29,868/s, net-clearing 28,602/s. Median sustainable rate 25,742 payments/s for all three (p99 limit 10 ms); paired differences against individual are +572 (plus or minus 1,588) and -572 (plus or minus 2,971), both including zero.
-  - 46 of 60 confirmed points sustainable. `m1b-near-knee` (confirmed at 90-100% of the knee) passed 11 of 45 points at random and is kept as evidence.
+  - Screening knees: individual 29,868/s, ordered-batch 29,868/s, net-clearing 28,602/s. No rate meets the design's FR6 rule: 1 of 60 confirmed points passes it and 0 of 15 at the highest tested rate, 25,742/s. (Corrected in review: this entry first reported 25,742/s as the median sustainable rate under a relaxed queue rule.)
+  - 46 of 60 confirmed points pass the relaxed queue rule. `m1b-near-knee` (confirmed at 90-100% of the knee) passed 11 of 45 points at random and is kept as evidence.
 
 - Stage 05 (Linux cloud agent, rustc 1.95.0; smoke evidence only):
   - `crates/payments-commonware`: `BajillionPartial` over `commonware-clearing` `=2026.11.0` (`Request::verify`, `Verified::admit`, `State::acknowledge`, `Close::assemble`, `Close::check`, `Flow::settle`). No QMDB, certificates, receipts or challenges.
-  - Decision: `bajillion-partial` is a normalized-mechanism result only. No native-guarantee timing: `Checked::settle` and `Proposal::apply` need QMDB stores and the crate ships no benchmark; the legacy harness hard-codes 16 workers.
+  - Decision: `bajillion-partial` joins the shared traces as a partial native-guarantee result (corrected in review: it was first labelled normalized-mechanism, but it keeps countersignatures and the signed-close check, which design line 274 requires to be disabled for that layer). No native-guarantee timing: `Checked::settle` and `Proposal::apply` need QMDB stores and the crate ships no benchmark; the legacy harness hard-codes 16 workers.
   - `m3-bajillion` at `d3e55b3`: 80 valid records, peak RSS 0.10 GiB. At 100K payments `bajillion-partial` completes at 12,658/s (uniform, 132.3 bytes per accepted) and 20,608/s (repeated pairs, 13.8 bytes per accepted); the other three complete at about 29,000/s.
 
 - Stage 06 (Linux cloud agent; smoke evidence only):
   - `scripts/build_report.py`, `report/linux-smoke/` (summaries, two figures, `claims.csv` with 157 claims) and `docs/report.md`. Every measured row carries a claim id that maps to a scenario, bench config and raw file.
 
 - Stage 07 (Linux cloud agent; smoke evidence only):
-  - Profile: 92.4% of CPU samples in ed25519 arithmetic. Hypothesis committed before the change (`docs/evidence/stage-07/`).
-  - Grouped signature verification (`verify_batches`, off by default). `m4-verify-batch` at `4145f0e`: 120 valid records; group 64 against 1 gives +42,150 to +42,563 payments/s in all six cells (about 2.4 times), every paired 95% interval excludes zero; submit p99 rises from 45 to about 1,100 microseconds.
+  - Profile: ed25519 arithmetic dominates (96.1% of whole-process samples in the review rerun, `docs/evidence/stage-07/profile-rerun-perf-report.txt`; the original 92.4% profile was not kept). Hypothesis committed before the change (`docs/evidence/stage-07/`).
+  - Grouped signature verification (`verify_batches`, off by default). `m4-verify-batch` at `4145f0e`: 120 valid records; group 64 against 1 gives +42,150 to +42,563 payments/s in all six cells (about 2.4 times), every paired bootstrap 95% interval excludes zero; submit p99 rises from 45 to about 1,100 microseconds. Rejected under the design's bar (material p99 regression; not decision-equivalent on adversarial signatures); off by default.
 
 ## Deviations
 
@@ -171,13 +211,13 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
 - Review and class report:
   - Not an increment of the implementation plan; done at the user's request.
   - The sweep uses 3 repetitions and no warmup. Bytes and entries are deterministic; its rates are indicative only.
-  - The class figures and the sweep are not in `claims.csv`.
+  - The sweep is in `claims.csv` as `X-m3-close-*` rows (added in review). The class figures are drawn from the same records.
 
 ## Risks
 
 - `commonware-clearing` is ALPHA; pin commit `40723078` and expect API breaks on upgrade.
 - No published operator acknowledgement-throughput number exists, so the external comparison relies on settlement-stage timings only.
-- The partial adapter excludes QMDB, so its results must be labeled normalized-mechanism rather than native-guarantee.
+- The partial adapter excludes QMDB, and keeps its signature work, so its results are partial native-guarantee results and are not like for like with the baselines.
 - The reference ledger records an ID as seen before checking the signature, so a forged record can block a later valid record with the same ID. The generator never emits this case; strategies must copy the rule to match the manifest.
 - The strategies share one admission component. A bug there would affect all three alike, so the reference ledger stays a separate implementation.
 - With rejections present, close boundaries rarely fall on checkpoint positions. Batched strategies are then checked at checkpoints through admitted balances, and settled balances are checked against admitted balances after every close and against the final hash.

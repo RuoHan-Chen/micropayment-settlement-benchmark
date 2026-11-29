@@ -26,6 +26,8 @@ Assumptions, because Circle does not publish them: the settlement payload is one
 
 ## Results on the shared traces
 
+Layers: the three baselines are normalized-mechanism results. `gateway-model` and `bajillion-partial` keep their own signature and re-check work, so they are native-guarantee results (a local model, and a partial adapter). The rows are on the same traces but are not like for like.
+
 100,000 payments, 10,000 accounts, 1,000 accepted payments per settlement, one worker, in memory. Medians of 5 runs; all 50 runs match the reference ledger. Rates are finite-trace completion rates, not sustainable throughput.
 
 | Strategy | Workload | Payments/s | CPU s per million | Submit p99 | Settlement bytes per payment |
@@ -80,7 +82,7 @@ One settlement period ("epoch") in which every account sends to one recipient. C
 
 - Batches of 8,189 transfers between 10,000 accounts, written to a local data file by one replica.
 - The 1,000,000-transfer runs vary by a factor of 2.7 on this VM's shared disk.
-- TigerBeetle checks no signatures: it trusts its clients. Signature checking is 92% of the CPU in our strategies, so most of the gap to the other rows is work TigerBeetle does not do.
+- TigerBeetle checks no signatures: it trusts its clients. Signature checking is about 33 of 35 microseconds per payment in our strategies, so most of the gap to the other rows is work TigerBeetle does not do.
 
 ## What each system guarantees
 

@@ -1,3 +1,11 @@
+# Rerun of the Stage 07 profile, taken during review because the original raw profile was not kept.
+# Command (Linux cloud agent, 8 logical CPUs, release build, grouped verification off):
+#   sudo perf record -F 999 -g ./target/release/finite profile.toml <out>
+#   profile.toml: scenarios = [scenarios/m1-uniform-100k.toml], batch_size = 1000, warmups = 0, repetitions = 3
+#   sudo perf report --no-children --stdio -g none --percent-limit 0.05
+# 38,120 samples, whole process, including signing the trace during setup.
+# Self time summed by symbol group over all symbols: curve25519/ed25519/sha512/subtle 96.1%,
+# kernel 1.7%, payments_* 0.2%, sha256 0.1%, other 1.9%.
 # To display the perf.data header info, please use --header/--header-only options.
 #
 #

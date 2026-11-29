@@ -9,7 +9,7 @@ pub struct BenchConfig {
     pub name: String,
     /// Scenario files, relative to the configuration file.
     pub scenarios: Vec<PathBuf>,
-    /// Also run the partial Bajillion adapter (normalized mechanism, no QMDB).
+    /// Also run the partial Bajillion adapter (partial native-guarantee: signature work kept, no QMDB).
     #[serde(default)]
     pub bajillion: bool,
     /// Also run the local model of Circle Gateway's published mechanism. It is a model, not

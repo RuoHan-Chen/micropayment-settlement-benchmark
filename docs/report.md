@@ -19,8 +19,8 @@ Settling micropayments one at a time is expensive. Under identical seeded worklo
   - `bajillion-partial`: `commonware-clearing` 2026.11.0. The operator verifies, admits and countersigns each payer's cumulative state; the close holds one signed row per active payer; the validator checks the close. **Partial:** Commonware's QMDB settle and apply steps, certificates, receipts and challenges are not included.
 - **Two measurements, never mixed.**
   - *Finite-trace completion*: replay a fixed trace as fast as possible. This is a completion rate, not sustainable throughput.
-  - *Open-loop saturation*: payments arrive on a fixed schedule; latency counts from the scheduled send time. A rate is sustainable when correctness holds, p99 is at most 10 ms, the final queue is at most 1% of submitted work and the queue is not growing.
-- **Layers.** All measured results are *normalized-mechanism* results. No *native-guarantee* timing was produced (see [Limitations](#limitations)).
+  - *Open-loop saturation*: payments arrive on a fixed schedule; latency counts from the scheduled send time. The design (FR6) calls a rate sustainable when correctness holds, p99 is at most 10 ms, the final queue is at most 1% of submitted work and the 95% upper bound of the queue-growth slope is at most zero.
+- **Layers.** `individual`, `ordered-batch` and `net-clearing` are *normalized-mechanism* results. `bajillion-partial` is not: the design admits a strategy to that layer only with its receipt, signature and certificate work disabled, and the adapter keeps the operator's countersignature and the validator's signed-close check (`commonware-clearing` offers no switch to disable them). It is a *partial native-guarantee* result: accountability work is included, QMDB, certificates and challenges are not. Its rows are therefore not like for like with the baselines; the difference is the cost of that accountability work, not a ranking.
 
 ## Results
 
@@ -49,15 +49,21 @@ Entry compression is accepted payments divided by settlement entries; byte compr
 
 ![Finite-trace metrics](../report/linux-smoke/figures/finite-metrics.png)
 
-### Sustainable rate under open-loop load
+### Open-loop load: no sustainable rate established
 
 Uniform stream, five paired repetitions, confirmed rates at 50%, 70%, 80% and 90% of the screening knee. Source: `report/linux-smoke/saturation-summary.csv`.
 
-| Claim | Strategy | Median sustainable rate (payments/s) | Min | Max | Mean difference vs individual (95% interval) |
-|---|---|---:|---:|---:|---:|
-| S-individual | individual | 25,742 | 22,882 | 25,742 | n/a |
-| S-ordered-batch | ordered-batch | 25,742 | 22,882 | 25,742 | +572 (plus or minus 1,588) |
-| S-net-clearing | net-clearing | 25,742 | 20,021 | 25,742 | -572 (plus or minus 2,971) |
+**No rate met the design's sustainability rule (FR6), so this report states no sustainable throughput.** Of the 60 confirmed points, 1 passes every FR6 condition. At the highest rate tested, 25,742 payments/s, 0 of 15 runs pass.
+
+| Claim | Strategy | FR6: points passing | FR6: runs passing at 25,742/s | Relaxed queue rule: runs passing at 25,742/s |
+|---|---|---:|---:|---:|
+| S-individual | individual | 0 of 20 | 0 of 5 | 3 of 5 |
+| S-ordered-batch | ordered-batch | 1 of 20 | 0 of 5 | 4 of 5 |
+| S-net-clearing | net-clearing | 0 of 20 | 0 of 5 | 3 of 5 |
+
+- The failing condition is the queue slope. At 25,742/s the median slope is about zero and the median 95% upper bound is +0.05 payments/s: the queues look flat, but an interval around a flat line has an upper bound above zero, so the strict rule fails.
+- The harness also records a relaxed rule (upper bound within 0.1% of the offered rate). Under it 10 of 15 runs at 25,742/s pass; the other 5 exceed the 10 ms p99 limit. The relaxed rule is a deviation from the design and does not establish a sustainable rate.
+- What the data does show: at 86% of the finite-trace rate the three strategies behave alike, and none is separable from the others.
 
 ![Throughput-latency frontier](../report/linux-smoke/figures/saturation-frontier.png)
 
@@ -65,11 +71,11 @@ Uniform stream, five paired repetitions, confirmed rates at 50%, 70%, 80% and 90
 
 ## Findings
 
-1. **In memory, batching and netting do not raise throughput.** The three baseline strategies complete at 28,600 to 30,150 accepted payments/s and sustain the same 25,742 payments/s; both paired intervals include zero. Verifying one ed25519 signature per payment sets the service time, and settlement is a negligible share of it.
+1. **In memory, batching and netting do not raise throughput.** The three baseline strategies complete at 28,600 to 30,150 accepted payments/s, and under open-loop load none is separable from the others. No sustainable rate is claimed (see above). Verifying one ed25519 signature per payment sets the service time, and settlement is a negligible share of it.
 2. **Netting only shrinks settlement data when accounts repeat.** Net clearing needs 4.0 bytes per payment on repeated pairs (24 times smaller than the raw payments) but 36.2 bytes on uniform, where it writes more entries than there were payments (entry compression 0.55).
-3. **Bajillion's close scales with active payers, not payments.** On repeated pairs the close is 13.8 bytes per payment and has 10 times fewer entries than payments. On uniform, where almost every payment in a close comes from a different payer, the close is larger than the raw payments (132.3 bytes) because each payer's row carries a signature. This depends on the close size: a later sweep (`results/linux-smoke/m3-close-*`, see `docs/class-report.md`) gives 49.8 bytes at 100,000 payments per close on uniform and 0.14 on repeated pairs.
+3. **Bajillion's close (partial native-guarantee, not like for like) scales with active payers, not payments.** On repeated pairs the close is 13.8 bytes per payment and has 10 times fewer entries than payments. On uniform, where almost every payment in a close comes from a different payer, the close is larger than the raw payments (132.3 bytes) because each payer's row carries a signature. This depends on the close size: a later sweep (`results/linux-smoke/m3-close-*`, see `docs/class-report.md`) gives 49.8 bytes at 100,000 payments per close on uniform and 0.14 on repeated pairs.
 4. **Bajillion's accountability costs CPU on this workload.** `bajillion-partial` uses 49.6 CPU seconds per million payments on repeated pairs and 80.9 on uniform, against about 35 for the baselines. The operator verifies and countersigns every state, and the validator re-checks one payer signature per row. This is a lower bound on a full validator, because the database steps are excluded.
-5. **Near saturation, p99 is dominated by host stalls on this VM.** Confirmed points at 90 to 100% of the knee passed 11 of 45 at random (`results/linux-smoke/m1b-near-knee`). The sustainable rate above is therefore the highest rate confirmed, and the true limit lies between it and the knee near 29,900 payments/s.
+5. **Near saturation, p99 is dominated by host stalls on this VM.** Confirmed points at 90 to 100% of the knee passed 11 of 45 at random (`results/linux-smoke/m1b-near-knee`). No rate in either run meets FR6.
 
 ## Published evidence for related systems
 
@@ -90,7 +96,8 @@ Circle Gateway was never load-tested.
 - **No native-guarantee timing.** `Checked::settle` and `Proposal::apply` need Commonware's QMDB stores and runtime, and the published crate ships no benchmark. The legacy harness hard-codes 16 workers, above this project's 4-worker cap. `bajillion-partial` must not be read as Bajillion's performance.
 - **Adapter simplifications.** Simulated senders are given the reference decisions to build valid requests (before timing); the adapter checks the Bajillion state signature, not the trace signature; it builds the payment matrix twice per close.
 - **One worker, in memory.** No durable storage, so batching's main real-world saving (fewer flushes) is not exercised. No concurrency.
-- **Saturation.** Uniform arrivals only; the queue-growth rule uses a tolerance of 0.1% of the offered rate because the design's strict rule passed 2 of 60 points; a failing screening point is retried once.
+- **Saturation.** No sustainable rate was established: 1 of 60 confirmed points meets FR6 (2 of 60 meet its queue-slope condition alone). Uniform arrivals only; a failing screening point is retried once. A rule that a flat queue can pass (for example a longer final window or an equivalence test) would need a design change, which was not made.
+- **Layer mismatch.** `bajillion-partial` keeps its signature work, so its CPU, rate and byte comparisons with the baselines are across layers.
 - **Five repetitions** per point; the design targets ten for final paired comparisons.
 
 ## Reproducing on the M4

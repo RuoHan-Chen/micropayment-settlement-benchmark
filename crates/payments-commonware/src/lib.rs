@@ -8,7 +8,9 @@
 //! Not covered: `Checked::settle` and `Proposal::apply` (QMDB balances and payout log),
 //! certificates, the ledger, receipts, challenges, deposits and withdrawals. Balances here are a
 //! plain vector updated with `Flow::settle`, and the checkpoint's balances root is a placeholder.
-//! Results from this adapter are normalized-mechanism results, not native-guarantee results.
+//! Results from this adapter are partial native-guarantee results: the operator countersignature
+//! and the signed-close check stay on (the crate has no switch for them), so they must not be
+//! placed in the normalized-mechanism layer beside the baselines.
 //!
 //! One close of the harness is one Bajillion epoch. Duplicate, sequence and funds rules are the
 //! deployment's admission policy and come from `payments_core`, so decisions match the reference

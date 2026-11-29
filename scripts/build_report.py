@@ -8,7 +8,7 @@ runs are read from every `records.csv`; saturation is read from `m1b-saturation/
 
 Outputs:
   finite-summary.csv / .md    medians per scenario and strategy, with claim ids
-  saturation-summary.csv / .md  sustainable rate per strategy, with claim ids
+  saturation-summary.csv / .md  FR6 (strict) and relaxed-rule pass counts per strategy, with claim ids
   claims.csv                  every reported number -> scenario file, bench config, raw file, filter
   figures/finite-metrics.png, figures/saturation-frontier.png
 

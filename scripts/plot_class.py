@@ -24,9 +24,9 @@ COLORS = {
 }
 CLOSE_RUNS = [(100, "m3-close-100"), (1000, "m3-bajillion"), (10000, "m3-close-10000"),
               (100000, "m3-close-100000")]
-# Self time by symbol group from docs/evidence/stage-07/profile-before.txt.
-PROFILE = [("ed25519 signature math", 92.4), ("SHA-256 hashing", 2.2),
-           ("everything else\n(ledger, batching, netting, memory)", 4.8)]
+# Self time by symbol group, summed from docs/evidence/stage-07/profile-rerun-perf-report.txt.
+PROFILE = [("ed25519 signature math\n(incl. SHA-512)", 96.1), ("SHA-256 hashing", 0.1),
+           ("everything else\n(ledger, batching, netting, memory, kernel)", 3.8)]
 
 
 def records(root, name):

@@ -4,7 +4,7 @@ All measurements are from a shared Linux VM (Intel Xeon, 8 logical CPUs, Ubuntu 
 
 ## One-paragraph summary
 
-We replayed identical signed payment traces through five settlement strategies, and separately ran Commonware's own Bajillion benchmark and TigerBeetle on the same machine. On the shared traces we and checked every run against a reference ledger. In memory, batching and netting did not make payments faster, because 92% of the CPU goes to checking signatures and settlement is nearly free. What batching and netting change is how much data must be settled, and that depends on how often the same accounts appear inside one batch. Commonware's Bajillion mechanism adds accountability (signed running totals that a validator re-checks) and pays for it in CPU and bytes. Following the profile, grouping signature checks raised the completion rate 2.4 times at the cost of a 24 times longer p99 wait.
+We replayed identical signed payment traces through five settlement strategies and checked every run against a reference ledger. Separately, we ran Commonware's own Bajillion benchmark and TigerBeetle on the same machine. In memory, batching and netting did not make payments faster, because nearly all of the CPU goes to checking signatures (about 33 of 35 microseconds per payment) and settlement is nearly free. What batching and netting change is how much data must be settled, and that depends on how often the same accounts appear inside one batch. Commonware's Bajillion mechanism adds accountability (signed running totals that a validator re-checks) and pays for it in CPU and bytes. Following the profile, grouping signature checks raised the completion rate 2.4 times at the cost of a 24 times longer p99 wait.
 
 ## Findings
 
@@ -19,13 +19,16 @@ All four admit payments the same way (check, then accept or reject) and differ i
 ![Where the time goes](../report/linux-smoke/class/2-where-time-goes.png)
 
 - One ed25519 check takes about 33 microseconds out of about 35 per payment.
-- Individual, ordered-batch and net-clearing all complete about 29,000 to 30,000 payments/s and all sustain at least 25,742 payments/s with p99 under 10 ms. Their differences are within noise.
-- Source: `results/linux-smoke/m1-1m`, `m1b-saturation`, `docs/evidence/stage-07/profile-before.txt`.
+- Individual, ordered-batch and net-clearing all complete about 29,000 to 30,000 payments/s on a fixed trace. Their differences are within noise.
+- **No sustainable rate is claimed.** The design's rule needs the 95% upper bound of queue growth to be at or below zero. At the highest rate tested (25,742/s) 0 of 15 runs pass it, and 1 of 60 confirmed points passes overall. Under a relaxed queue rule 10 of 15 runs pass at 25,742/s; that is a deviation, not a result.
+- The profile (a rerun, 38,120 samples) puts 96% of whole-process samples in ed25519 arithmetic and SHA-512. It includes signing the trace during setup, so the per-payment timing above is the cleaner number.
+- Source: `results/linux-smoke/m1-1m`, `m1b-saturation`, `docs/evidence/stage-07/profile-rerun-perf-report.txt`.
 
-### 3. Speed: accountability costs CPU, grouped checking buys it back
+### 3. Speed: accountability costs CPU
 
 ![Completion rate](../report/linux-smoke/class/3-completion-rate.png)
 
+- This is not a like-for-like comparison. The baselines are normalized-mechanism results. `bajillion-partial` keeps its countersignatures and signed-close check, which the design says must be disabled for that layer, so it is a partial native-guarantee result. Read the gap as the price of that work.
 - `bajillion-partial` completes 12,700 payments/s on uniform and 20,600 on repeated pairs, against about 29,000 for the baselines. The operator checks and countersigns each payment, and the validator re-checks one signature per active payer.
 - Grouped signature checking was measured on the three baselines only, not on the Bajillion path.
 
@@ -42,21 +45,22 @@ All four admit payments the same way (check, then accept or reject) and differ i
 
 - Bytes are per accepted payment. Larger closes and repeated accounts both raise the number of payments each row covers.
 - Bajillion's rows carry a payer signature, so it stays about 3.5 times larger than plain netting on repeated pairs, and it is larger than the raw payments when almost every payment in a close has a different payer.
-- Source: `results/linux-smoke/m3-bajillion` and `m3-close-*`.
+- Source: `results/linux-smoke/m3-bajillion` and `m3-close-*` (5 repetitions, one warm-up, clean commit). Claim rows `X-m3-close-*` in `report/linux-smoke/claims.csv`.
 
-### 5. The optimization is a trade, not a free win
+### 5. The optimization fails the design's bar
 
 ![Throughput and latency trade](../report/linux-smoke/class/5-throughput-latency-trade.png)
 
-- Checking signatures in groups of 64: 30,020 to 72,501 payments/s, 34.2 to 14.1 CPU seconds per million, identical decisions on all 120 runs. Paired 95% interval: +42,515 plus or minus 514 payments/s.
-- p99 time to acknowledge rises from 45 to 1,103 microseconds, because each payment waits for its group.
+- Checking signatures in groups of 64: 30,020 to 72,501 payments/s, 34.2 to 14.1 CPU seconds per million, identical decisions on all 120 runs of honest traces. Median paired difference on uniform, individual: +42,655 payments/s (bootstrap 95% interval +41,898 to +43,097, 10,000 resamples).
+- p99 time to acknowledge rises from 45 to 1,103 microseconds (24 times), because each payment waits for its group. The design accepts an optimization only without a material p99 regression, so **this one is rejected** and stays off by default. A rejected result is a valid outcome under the plan.
+- It is also not decision-equivalent on hostile input: batch verification can accept a signature that the per-payment strict check rejects (a test in `admission.rs` constructs one).
 - Source: `results/linux-smoke/m4-verify-batch`, `docs/evidence/stage-07/paired-summary.md`.
 
 ### 6. Method lessons
 
-- A finite-trace rate is not a sustainable rate: the highest rate confirmed under scheduled arrivals was 14% below it.
+- A finite-trace rate is not a sustainable rate, and this project did not establish one: no tested rate met the design's rule.
 - Within 10% of the limit, results on shared hardware were noise (11 of 45 points passed at random).
-- The design's strict "queue must not grow" rule failed 58 of 60 steady points and needed a tolerance.
+- The design's strict "queue must not grow" rule failed 58 of 60 points even where queues looked flat. We report that failure and did not relax the rule.
 
 ### 7. Bajillion beside the other protocols
 
@@ -68,7 +72,7 @@ All four admit payments the same way (check, then accept or reject) and differ i
 |---|---:|---|---|
 | Baselines (individual, batch, net) | about 29,700/s | payments, finite trace, memory | one process |
 | Circle-style model (`gateway-model`) | about 15,700/s | payments, finite trace, memory | an enclave (model: one process) |
-| Bajillion partial adapter | 12,600 to 20,500/s | payments, finite trace, memory | operator plus validator check, no database |
+| Bajillion partial adapter (partial native-guarantee) | 12,600 to 20,500/s | payments, finite trace, memory | operator plus validator check, no database |
 | Bajillion native validator | 67,000/s | payer rows per epoch, full `receive-apply`, 16 threads | one honest validator in f+1 |
 | TigerBeetle | 423,000 to 789,000/s | transfers to a local data file, no signatures | the database operator |
 
@@ -95,10 +99,10 @@ For a 12 to 13 minute talk; the same order works as section headings for a writt
 |---|---|---:|---|---|
 | 1 | Motivation | 1 min | Micropayments are too small to settle one by one. Systems batch, net or add accountability. Which part of the work does each one save? | none |
 | 2 | The four strategies | 2 min | Walk the three-payment example through each strategy. | Figure 1 |
-| 3 | Method | 2 min | Same seeded trace for every strategy; reference ledger checks every run; finite-trace rate against sustainable rate; one worker, in memory. | none |
-| 4 | Result 1: the bottleneck | 1.5 min | Signatures are 92% of CPU; the three baselines tie. | Figures 2 and 3 |
+| 3 | Method | 2 min | Same seeded trace for every strategy; reference ledger checks every run; finite-trace rate, and why no sustainable rate is claimed; one worker, in memory. | none |
+| 4 | Result 1: the bottleneck | 1.5 min | Signature checks are 33 of 35 microseconds per payment; the three baselines tie. | Figures 2 and 3 |
 | 5 | Result 2: settlement size | 2 min | Compression depends on repeats per close; Bajillion pays about 3.5 times for signed rows. | Figure 4 |
-| 6 | Result 3: optimization | 1 min | Profile, hypothesis, paired test, 2.4 times rate, 24 times p99. | Figure 5 |
+| 6 | Result 3: optimization | 1 min | Profile, hypothesis, paired test, 2.4 times rate, 24 times p99: rejected under the design's bar. | Figure 5 |
 | 6b | Result 4: Bajillion beside Circle-style and TigerBeetle | 2 min | Same machine, different units and guarantees: per payment, per payer per epoch, per unsigned transfer. | Figures 6 and 7 |
 | 7 | Limitations | 1 min | Settlement cost not modeled, partial Bajillion adapter, shared Linux VM, one worker. | none |
 | 8 | Takeaways | 1 min | Optimize what the profile shows; netting helps only with repeats; accountability has a measurable price. | none |

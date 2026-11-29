@@ -6,5 +6,5 @@ scenarios = [
 ]
 bajillion = true
 batch_size = 100
-warmups = 0
-repetitions = 3
+warmups = 1
+repetitions = 5
