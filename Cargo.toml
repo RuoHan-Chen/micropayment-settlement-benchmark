@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/payments-core"]
+members = ["crates/payments-core", "crates/payments-bench"]
 
 # Signature checks dominate test time; optimize dependencies in debug builds.
 [profile.dev.package."*"]
