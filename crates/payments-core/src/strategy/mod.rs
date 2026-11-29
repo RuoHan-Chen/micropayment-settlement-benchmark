@@ -8,6 +8,7 @@ mod batch;
 mod individual;
 mod net;
 
+pub use admission::Admission;
 pub use batch::OrderedBatch;
 pub use individual::Individual;
 pub use net::NetClearing;
@@ -25,6 +26,9 @@ pub enum Artifact {
     Payments(Vec<Payment>),
     /// One signed balance change per touched account, in account order. Zero changes are omitted.
     NetDeltas(Vec<(u32, i128)>),
+    /// The strategy keeps the closed data itself; `apply` settles the close it holds. Used by
+    /// adapters whose close type lives outside this crate.
+    Held { entries: usize, encoded_len: usize },
 }
 
 impl Artifact {
@@ -33,14 +37,17 @@ impl Artifact {
         match self {
             Self::Payments(payments) => payments.len(),
             Self::NetDeltas(deltas) => deltas.len(),
+            Self::Held { entries, .. } => *entries,
         }
     }
 
-    /// Size of the canonical encoding: 96 bytes per payment, 20 bytes per account delta.
+    /// Size of the canonical encoding: 96 bytes per payment, 20 bytes per account delta, or the
+    /// holder's own encoding.
     pub fn encoded_len(&self) -> usize {
         match self {
             Self::Payments(payments) => payments.len() * 96,
             Self::NetDeltas(deltas) => deltas.len() * 20,
+            Self::Held { encoded_len, .. } => *encoded_len,
         }
     }
 }

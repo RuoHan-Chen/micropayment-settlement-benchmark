@@ -5,7 +5,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use std::collections::HashSet;
 
 /// Admission state shared by the strategies: the same base checks, in the same order, for each.
-pub(super) struct Admission {
+pub struct Admission {
     initial_balance: u64,
     pub(super) balances: Vec<u64>,
     next_seq: Vec<u64>,
@@ -14,7 +14,7 @@ pub(super) struct Admission {
 }
 
 impl Admission {
-    pub(super) fn new(scenario: &Scenario) -> Self {
+    pub fn new(scenario: &Scenario) -> Self {
         scenario
             .validate()
             .expect("scenario must be valid before creating a strategy");
@@ -30,6 +30,19 @@ impl Admission {
 
     /// Checks one payment and, when accepted, moves the amount so later payments can spend it.
     pub(super) fn admit(&mut self, payment: &Payment) -> Decision {
+        let signature = Signature::from_bytes(&payment.signature);
+        let key = self.keys.get(payment.payer as usize).copied();
+        self.admit_with(payment, || {
+            key.is_some_and(|key| {
+                key.verify_strict(&payment.signing_message(), &signature)
+                    .is_ok()
+            })
+        })
+    }
+
+    /// Like the strategies' admission, but the caller supplies the payer-authorization check.
+    /// `authorized` runs at the position of the signature check and only for in-range accounts.
+    pub fn admit_with(&mut self, payment: &Payment, authorized: impl FnOnce() -> bool) -> Decision {
         if !self.seen_ids.insert(payment.id) {
             return Decision::Rejected(Reason::Duplicate);
         }
@@ -38,11 +51,7 @@ impl Admission {
         if payer >= self.balances.len() || payee >= self.balances.len() {
             return Decision::Rejected(Reason::Malformed);
         }
-        let signature = Signature::from_bytes(&payment.signature);
-        if self.keys[payer]
-            .verify_strict(&payment.signing_message(), &signature)
-            .is_err()
-        {
+        if !authorized() {
             return Decision::Rejected(Reason::InvalidSignature);
         }
         if payer == payee || payment.amount == 0 {
@@ -66,7 +75,12 @@ impl Admission {
         Decision::Accepted
     }
 
-    pub(super) fn reset(&mut self) {
+    /// Balances after every admitted payment.
+    pub fn balances(&self) -> &[u64] {
+        &self.balances
+    }
+
+    pub fn reset(&mut self) {
         self.balances.fill(self.initial_balance);
         self.next_seq.fill(0);
         self.seen_ids.clear();
