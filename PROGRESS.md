@@ -4,75 +4,46 @@
 
 - Design: approved, reviewed through three adversarial rounds, final review score 9/10.
 - Repository setup: complete locally.
-- Implementation: Stages 00 through 05 complete; Stage 06 not started.
+- Implementation: Stages 00 through 06 complete; Stage 07 (optional) not started.
 - Authoritative benchmark machine: Apple M4, 24 GB RAM, macOS.
 
 ## Active Increment
 
-**Stage 05: native Commonware evidence**
+**Stage 06: report-ready evidence**
 
 Status: Complete, pending PR review.
 
 ### Objective
 
-Preserve the Stage 00 native evidence, add the partial Bajillion adapter if the store-free helpers fit, and decide which comparison layer Bajillion belongs to.
+Produce final tables and figures for throughput, p99, CPU, peak RSS, encoded bytes, entry compression and byte compression, plus the Commonware/Circle/TigerBeetle evidence table, with every reported number traceable to a scenario and raw record.
 
 ### What was added
 
-- `crates/payments-commonware`: `BajillionPartial`, a `payments_core::Strategy` built on `commonware-clearing`, `commonware-cryptography`, `commonware-parallel` and `commonware-codec`, all pinned to `=2026.11.0` (upstream commit `40723078`, ALPHA).
-- What runs through the crate's own functions:
-  - sender: `Request::states` and `States::sign`, once per payment, before timing;
-  - operator, per payment (`submit`): `Request::verify`, `Verified::admit`, `State::acknowledge`;
-  - operator, per close (`close`): `Close::assemble` over each payer's latest signed row;
-  - validator, per close (`apply`): `Close::check` against the previous checkpoint, then `Flow::settle` per touched account.
-- One harness close is one Bajillion epoch. The duplicate, sequence and funds rules are admission policy and reuse `payments_core`'s `Admission` (now public, with `admit_with` taking the authorization check), so decisions match the reference ledger.
-- `Artifact::Held`: the adapter keeps the signed `Close` and reports its entry count (matrix cells) and `encode_size()` bytes.
-- `bajillion = true` in a finite-bench config adds the adapter. Configs: `bench/m3-bajillion.toml`, `bench/m3-smoke.toml`.
-
-### Comparison-layer decision
-
-- `bajillion-partial` joins the controlled comparison as a **normalized-mechanism** result only. It is never a native-guarantee result and must be labeled as partial in every table and plot.
-- Native-guarantee track: no timing was produced. The reproducible native evidence stays the Stage 00 result (118 current-crate tests pass at `40723078`). Documented blockers:
-  - `Checked::settle` and `Proposal::apply` need QMDB `Balances` and `Payouts` stores on a Commonware runtime; the published crate ships no benchmark for them.
-  - The legacy PR #4664 harness (`dd6d60c`) hard-codes 16 workers (`fixtures.rs:36`), above the 4-worker cap, and uses an older API.
+- `scripts/build_report.py <results-root> <output-directory>`: reads the raw `records.csv` and `points.csv` files and writes `finite-summary.{csv,md}`, `saturation-summary.{csv,md}`, `claims.csv`, `figures/finite-metrics.png` and `figures/saturation-frontier.png`. It exits non-zero if a claim references a scenario, bench config or raw file that is not checked in.
+- `report/linux-smoke/`: the generated output for the Linux smoke results. `claims.csv` holds 157 claims, each with metric, median, min, max, runs, measurement type, layer, scenario file, bench config, raw file, record filter, commit, hardware and OS.
+- `docs/report.md`: method, result tables with claim ids, figures, findings, the published-evidence table (source, hardware, stage measured, guarantee envelope), limitations and the M4 commands.
 
 ### Completion gate
 
-Reproducible native results or a documented blocker, plus an explicit comparison-layer decision. Met: blocker and decision above; the partial adapter matches the reference ledger.
+Every headline claim maps to a checked-in scenario and raw-result record. Met for the Linux smoke results: every row of the measured tables in `docs/report.md` carries a claim id present in `claims.csv`. No M4 headline claim exists yet.
 
-### Verification (Linux cloud agent, Intel Xeon, 8 logical CPUs, 31.3 GiB, rustc 1.95.0; smoke evidence only)
+### Verification (Linux cloud agent; smoke evidence only)
 
 ```sh
+python3 scripts/build_report.py results/linux-smoke report/linux-smoke
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-./target/release/finite bench/m3-smoke.toml /tmp/payments-m3-smoke
-./target/release/finite bench/m3-bajillion.toml results/linux-smoke/m3-bajillion
 git diff --check
 ```
 
-- Format, clippy and `git diff --check`: clean. `cargo test --workspace`: 38 passed, 0 failed (5 new adapter tests: uniform, repeated pairs, one-payment closes, a close refused against a wrong checkpoint, a request refused for another epoch).
-- `m3-bajillion` at clean commit `d3e55b3`: 80 records, all `completed` and valid (decisions and final hash equal the reference), peak RSS 0.10 GiB.
-- Medians over five repetitions (in-memory, 1 worker, batch 1,000). Finite-trace completion rates, not sustainable throughput; Linux smoke numbers:
-
-| Scenario | Strategy | Completion payments/s | Submit p99 (us) | Settlement bytes per accepted |
-|---|---|---:|---:|---:|
-| uniform 100K | individual | 28,623 | 47.7 | 96.0 |
-| uniform 100K | ordered-batch | 28,945 | 47.2 | 96.0 |
-| uniform 100K | net-clearing | 29,390 | 46.1 | 36.2 |
-| uniform 100K | bajillion-partial | 12,658 | 60.9 | 132.3 |
-| repeated pairs 100K | individual | 28,703 | 47.4 | 96.0 |
-| repeated pairs 100K | ordered-batch | 29,171 | 46.6 | 96.0 |
-| repeated pairs 100K | net-clearing | 29,669 | 45.7 | 4.0 |
-| repeated pairs 100K | bajillion-partial | 20,608 | 60.0 | 13.8 |
-
-- Where the time goes for `bajillion-partial` at 100K: submit 4.45 s on both workloads (about 30% above the other strategies: one state-signature check plus one operator countersignature per payment). Validator check plus settle is 3.14 s on uniform and 0.33 s on repeated pairs; close assembly is 0.20 s and 0.02 s.
-- Finding: the close carries one signed row per active payer, so its cost follows active payers and distinct pairs, not payments. On uniform nearly every payment has its own payer (98,994 cells for 98,994 payments), so the validator re-checks almost one signature per payment and the close is larger than the raw payments. On repeated pairs 100 payers cover 1,000 payments per close (9,930 cells in total) and the close is 7 times smaller than the raw payments.
-- The 10K scenarios give the same picture (12,593/s uniform, 20,746/s repeated pairs).
+- `build_report.py`: exit 0, 157 claims, no missing files. All 17 claim ids used in `docs/report.md` exist in `claims.csv`.
+- No Rust code changed. Format, clippy and `git diff --check` clean; `cargo test --workspace`: 38 passed, 0 failed.
+- No new benchmark was run; the report uses `m1-1m` (commit `5b923fe`), `m3-bajillion` (`d3e55b3`) and `m1b-saturation` (`7b2f60c`).
 
 ### Non-goals
 
-- No QMDB stores, certificates, ledger contract, receipts, challenges, deposits or withdrawals. No saturation run for the adapter, no concurrency above one worker, no optimization.
+- No new measurements, no M4 results, no optimization, no CPU profiles.
 
 ## Completed Increments
 
@@ -101,6 +72,11 @@ git diff --check
   - `m1b-saturation` at `7b2f60c`: 104 points (44 screening, 60 confirmed), all completed, zero correctness failures, peak RSS 0.18 GiB.
   - Screening knees: individual 29,868/s, ordered-batch 29,868/s, net-clearing 28,602/s. Median sustainable rate 25,742 payments/s for all three (p99 limit 10 ms); paired differences against individual are +572 (plus or minus 1,588) and -572 (plus or minus 2,971), both including zero.
   - 46 of 60 confirmed points sustainable. `m1b-near-knee` (confirmed at 90-100% of the knee) passed 11 of 45 points at random and is kept as evidence.
+
+- Stage 05 (Linux cloud agent, rustc 1.95.0; smoke evidence only):
+  - `crates/payments-commonware`: `BajillionPartial` over `commonware-clearing` `=2026.11.0` (`Request::verify`, `Verified::admit`, `State::acknowledge`, `Close::assemble`, `Close::check`, `Flow::settle`). No QMDB, certificates, receipts or challenges.
+  - Decision: `bajillion-partial` is a normalized-mechanism result only. No native-guarantee timing: `Checked::settle` and `Proposal::apply` need QMDB stores and the crate ships no benchmark; the legacy harness hard-codes 16 workers.
+  - `m3-bajillion` at `d3e55b3`: 80 valid records, peak RSS 0.10 GiB. At 100K payments `bajillion-partial` completes at 12,658/s (uniform, 132.3 bytes per accepted) and 20,608/s (repeated pairs, 13.8 bytes per accepted); the other three complete at about 29,000/s.
 
 ## Deviations
 
@@ -136,6 +112,11 @@ git diff --check
   - The checkpoint's balances root is a zero placeholder and payouts stay at genesis: no QMDB database exists in this adapter. `Close::check` does not read either.
   - `signature_verifications` in the records counts admission calls, not the validator's row checks.
 
+- Stage 06:
+  - The report contains Linux smoke numbers only, so it has no headline claims yet. The gate is met for the claims it does make.
+  - The report's finite tables use the 10K and 100K rows from `m3-bajillion` (which reran the three baseline strategies beside the adapter) and not from `m1-core`; the two agree within noise.
+  - The design's M2 items (hot-recipient workload, 4 workers) and M3 batch-size sweep were not run and are absent from the report.
+
 ## Risks
 
 - `commonware-clearing` is ALPHA; pin commit `40723078` and expect API breaks on upgrade.
@@ -156,4 +137,4 @@ git diff --check
 
 ## Recommended Next Increment
 
-Stage 06: report-ready evidence. Rerun `bench/m1-core.toml`, `bench/m1b-saturation.toml` and `bench/m3-bajillion.toml` on the Apple M4 for headline numbers.
+Rerun the report inputs on the Apple M4 (commands in `docs/report.md`) and regenerate `report/m4`. Stage 07 (one profile-guided optimization) is optional and should start only once the M4 report is viable.
