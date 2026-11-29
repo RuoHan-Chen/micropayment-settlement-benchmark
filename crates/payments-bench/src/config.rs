@@ -9,6 +9,9 @@ pub struct BenchConfig {
     pub name: String,
     /// Scenario files, relative to the configuration file.
     pub scenarios: Vec<PathBuf>,
+    /// Also run the partial Bajillion adapter (normalized mechanism, no QMDB).
+    #[serde(default)]
+    pub bajillion: bool,
     /// Accepted payments per close for the batched strategies.
     #[serde(default = "default_batch_size")]
     pub batch_size: usize,

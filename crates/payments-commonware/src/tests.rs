@@ -31,7 +31,10 @@ fn replay_matches(scenario: &Scenario, batch_size: usize) -> Counters {
         if let Some(artifact) = adapter.close() {
             adapter.apply(&artifact).unwrap();
         }
-        assert_eq!(hash_balances(adapter.settled_balances()), reference.final_hash);
+        assert_eq!(
+            hash_balances(adapter.settled_balances()),
+            reference.final_hash
+        );
         let counters = adapter.counters();
         assert_eq!(counters.faults, 0);
         assert_eq!(counters.states_acknowledged, reference.counts.accepted);

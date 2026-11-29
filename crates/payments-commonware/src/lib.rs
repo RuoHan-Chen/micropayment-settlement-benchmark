@@ -39,6 +39,8 @@ type Map = Amounts<PublicKey, u64>;
 type SignedRequest = Request<PublicKey, Digest, u64>;
 type SenderState = State<PublicKey, Digest>;
 type SignedClose = Close<PublicKey, PublicKey, u64>;
+/// A signed close with each touched account's flow, as `Close::assemble` returns them.
+type Held = (SignedClose, Vec<(PublicKey, Flow<u64>)>);
 
 /// A payer's latest countersigned state in the open epoch.
 struct Latest {
@@ -76,7 +78,7 @@ pub struct BajillionPartial {
     /// Root of each payer's row in the last close.
     previous: HashMap<u32, Digest>,
     pending: usize,
-    held: Option<(SignedClose, Vec<(PublicKey, Flow<u64>)>)>,
+    held: Option<Held>,
     checkpoint: Checkpoint<PublicKey, Sha256, u64>,
     settled: Vec<u64>,
     counters: Counters,
@@ -229,7 +231,9 @@ impl Strategy for BajillionPartial {
             verified
                 .admit::<Sha256>(
                     latest.map(|latest| (&latest.state, &latest.payments)),
-                    self.previous.get(&payment.payer).unwrap_or(&self.empty_root),
+                    self.previous
+                        .get(&payment.payer)
+                        .unwrap_or(&self.empty_root),
                 )
                 .ok()
         });

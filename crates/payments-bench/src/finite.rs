@@ -1,6 +1,7 @@
 use crate::config::BenchConfig;
 use crate::environment::Environment;
 use crate::watchdog::Watchdog;
+use payments_commonware::BajillionPartial;
 use payments_core::strategy::{self, hash_balances, Strategy};
 use payments_core::{Decision, Payment, Run, Scenario, TraceGenerator};
 use rand::seq::SliceRandom;
@@ -227,6 +228,21 @@ pub fn run_scenario(
     mut on_record: impl FnMut(&Record),
 ) -> Vec<Record> {
     let mut strategies = strategy::all(&input.scenario);
+    if config.bajillion {
+        // The simulated senders sign every request here, before any measured interval.
+        let decisions: Vec<Decision> = input
+            .reference
+            .manifest
+            .iter()
+            .map(|entry| entry.decision)
+            .collect();
+        strategies.push(Box::new(BajillionPartial::new(
+            &input.scenario,
+            &input.trace,
+            &decisions,
+            config.batch_size,
+        )));
+    }
     let max_run = Duration::from_secs_f64(config.limits.max_run_seconds);
     let mut order_rng = ChaCha8Rng::seed_from_u64(config.order_seed ^ input.scenario.seed);
     let mut records = Vec::new();
@@ -355,6 +371,7 @@ mod tests {
         BenchConfig {
             name: "test".to_string(),
             scenarios: Vec::new(),
+            bajillion: false,
             batch_size: 50,
             warmups: 1,
             repetitions: 2,

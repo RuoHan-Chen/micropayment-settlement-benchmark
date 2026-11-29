@@ -6,6 +6,7 @@ rust-version = "1.95"
 
 [dependencies]
 libc = "0.2"
+payments-commonware = { path = "../payments-commonware" }
 payments-core = { path = "../payments-core" }
 rand = "0.8"
 rand_chacha = "0.3"

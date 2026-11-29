@@ -2794,6 +2794,7 @@ name = "payments-bench"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "payments-commonware",
  "payments-core",
  "rand 0.8.8",
  "rand_chacha 0.3.1",
