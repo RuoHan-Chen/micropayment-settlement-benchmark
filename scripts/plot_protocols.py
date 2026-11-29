@@ -134,7 +134,7 @@ def rate_figure(rows, out):
     for size in ("transfers-100000", "transfers-1000000"):
         row = pick(rows, "TigerBeetle", size)
         bars.append((f"TigerBeetle ({int(size.split('-')[1]):,} transfers)\n"
-                     "transfers/s, durable, no signature checks", row["rate"], "tigerbeetle"))
+                     "transfers/s, local data file, no signature checks", row["rate"], "tigerbeetle"))
     bars.reverse()
     fig, ax = plt.subplots(figsize=(11, 8.2))
     ax.barh([b[0] for b in bars], [b[1] for b in bars], color=[COLORS[b[2]] for b in bars])

@@ -4,7 +4,7 @@ All measurements are from a shared Linux VM (Intel Xeon, 8 logical CPUs, Ubuntu 
 
 ## One-paragraph summary
 
-We replayed identical signed payment traces through four settlement strategies and checked every run against a reference ledger. In memory, batching and netting did not make payments faster, because 92% of the CPU goes to checking signatures and settlement is nearly free. What batching and netting change is how much data must be settled, and that depends on how often the same accounts appear inside one batch. Commonware's Bajillion mechanism adds accountability (signed running totals that a validator re-checks) and pays for it in CPU and bytes. Following the profile, grouping signature checks raised the completion rate 2.4 times at the cost of a 24 times longer p99 wait.
+We replayed identical signed payment traces through five settlement strategies, and separately ran Commonware's own Bajillion benchmark and TigerBeetle on the same machine. On the shared traces we and checked every run against a reference ledger. In memory, batching and netting did not make payments faster, because 92% of the CPU goes to checking signatures and settlement is nearly free. What batching and netting change is how much data must be settled, and that depends on how often the same accounts appear inside one batch. Commonware's Bajillion mechanism adds accountability (signed running totals that a validator re-checks) and pays for it in CPU and bytes. Following the profile, grouping signature checks raised the completion rate 2.4 times at the cost of a 24 times longer p99 wait.
 
 ## Findings
 
@@ -58,16 +58,38 @@ All four admit payments the same way (check, then accept or reject) and differ i
 - Within 10% of the limit, results on shared hardware were noise (11 of 45 points passed at random).
 - The design's strict "queue must not grow" rule failed 58 of 60 steady points and needed a tolerance.
 
+### 7. Bajillion beside the other protocols
+
+![Rates, each with its own unit](../report/linux-smoke/protocols/6-protocol-rates.png)
+
+![CPU and settlement bytes](../report/linux-smoke/protocols/7-protocol-cost.png)
+
+| System | Measured here | Unit and boundary | What you trust |
+|---|---:|---|---|
+| Baselines (individual, batch, net) | about 29,700/s | payments, finite trace, memory | one process |
+| Circle-style model (`gateway-model`) | about 15,700/s | payments, finite trace, memory | an enclave (model: one process) |
+| Bajillion partial adapter | 12,600 to 20,500/s | payments, finite trace, memory | operator plus validator check, no database |
+| Bajillion native validator | 67,000/s | payer rows per epoch, full `receive-apply`, 16 threads | one honest validator in f+1 |
+| TigerBeetle | 423,000 to 789,000/s | transfers to a local data file, no signatures | the database operator |
+
+- These rows are not one ranking: the units and the guarantees differ. Say this before showing the chart.
+- The Circle-style model is our local model of Circle's published mechanism. Circle Gateway itself was not run, contacted or measured.
+- The model checks each signature twice (accept, then enclave): 65 CPU seconds per million payments on both workloads. Bajillion's cost follows active payers: 50 on repeated pairs, 82 on uniform.
+- Bajillion's validators process one signed row per payer per epoch, however many payments it covers. That is where its scaling argument comes from, and it only pays off when payers make many payments per epoch.
+- TigerBeetle is 15 to 25 times faster per operation mostly because it checks no signatures and trusts its operator.
+- Full tables, the guarantee matrix and limits: `docs/protocol-comparison.md`.
+
 ## What not to claim
 
-- No TPS figure for Commonware Bajillion, Circle Gateway or TigerBeetle. Their published numbers are quoted, not measured, and are not comparable with ours.
+- No TPS figure for Circle Gateway: only our model of its mechanism was measured. The Commonware and TigerBeetle numbers are from this Linux VM, each with its own unit, and are not their published results.
+- No "X is faster than Y" across systems. Units, timer boundaries and guarantees differ.
 - Nothing about Base. "Millions of TPS on Base" is a projection discussed in `docs/research/architecture-primer.md`, not a result.
 - Not "batching is useless". Settlement is free in this in-memory model; with a disk flush or a chain transaction per settlement, batching would matter. This is the main limitation and should be said out loud.
 - `bajillion-partial` is not Bajillion. It leaves out the database steps, certificates and challenges, so it understates the real cost.
 
 ## Suggested structure for the class
 
-For a 10 to 12 minute talk; the same order works as section headings for a written report.
+For a 12 to 13 minute talk; the same order works as section headings for a written report.
 
 | # | Section | Time | Content | Figure |
 |---|---|---:|---|---|
@@ -76,7 +98,8 @@ For a 10 to 12 minute talk; the same order works as section headings for a writt
 | 3 | Method | 2 min | Same seeded trace for every strategy; reference ledger checks every run; finite-trace rate against sustainable rate; one worker, in memory. | none |
 | 4 | Result 1: the bottleneck | 1.5 min | Signatures are 92% of CPU; the three baselines tie. | Figures 2 and 3 |
 | 5 | Result 2: settlement size | 2 min | Compression depends on repeats per close; Bajillion pays about 3.5 times for signed rows. | Figure 4 |
-| 6 | Result 3: optimization | 1.5 min | Profile, hypothesis, paired test, 2.4 times rate, 24 times p99. | Figure 5 |
+| 6 | Result 3: optimization | 1 min | Profile, hypothesis, paired test, 2.4 times rate, 24 times p99. | Figure 5 |
+| 6b | Result 4: Bajillion beside Circle-style and TigerBeetle | 2 min | Same machine, different units and guarantees: per payment, per payer per epoch, per unsigned transfer. | Figures 6 and 7 |
 | 7 | Limitations | 1 min | Settlement cost not modeled, partial Bajillion adapter, shared Linux VM, one worker. | none |
 | 8 | Takeaways | 1 min | Optimize what the profile shows; netting helps only with repeats; accountability has a measurable price. | none |
 

@@ -4,10 +4,55 @@
 
 - Design: approved, reviewed through three adversarial rounds, final review score 9/10.
 - Repository setup: complete locally.
-- Implementation: Stages 00 through 07 complete.
+- Implementation: Stages 00 through 08 complete.
 - Authoritative benchmark machine: Apple M4, 24 GB RAM, macOS.
 
 ## Active Increment
+
+**Stage 08: measured cross-protocol comparison (requested after the class report; not in the original plan)**
+
+Status: Complete, pending PR review.
+
+Scope stated before editing: add a local model of Circle Gateway's published mechanism, run Commonware's legacy benchmark with 16 workers on the Linux VM (user-approved for Devin only), run TigerBeetle locally, and write a comparison for class. Non-goals: no traffic to Circle or any public service, no M4 results, no saturation run of the new strategy, no change to the existing strategies.
+
+- `crates/payments-gateway-model`: `gateway-model` strategy. EIP-3009 authorizations as EIP-712 typed data, signer recovery with libsecp256k1 on submit, re-check of every authorization plus one attestation at settlement. 6 tests, including reference-ledger replay on uniform and repeated pairs.
+- `bench/m5-protocols.toml` (`gateway_model = true`): 50 records, all valid. Medians at 100K payments:
+
+| Strategy | Uniform payments/s | Repeated pairs payments/s | CPU s per million (uniform / pairs) | Bytes per payment (uniform / pairs) |
+|---|---:|---:|---:|---:|
+| individual | 29,682 | 30,273 | 34.5 / 33.8 | 96.0 / 96.0 |
+| net-clearing | 29,599 | 29,738 | 34.6 / 34.5 | 36.2 / 4.0 |
+| gateway-model | 15,724 | 15,743 | 65.1 / 65.3 | 36.3 / 4.1 |
+| bajillion-partial | 12,567 | 20,507 | 81.5 / 49.9 | 132.3 / 13.8 |
+
+- Commonware legacy harness at `dd6d60c`, 16 workers on 8 CPUs, profiles `N=1024 A=1024 B=512 K=1` and `N=100000 A=100000 B=512 K=1`: all 14 timed groups and both `sizes` runs exited 0. `receive-apply` median 25.6 ms and 1.49 s; `prepare` 1.95 ms and 214 ms. Peak RSS 1.1 GiB.
+- TigerBeetle 0.17.9, 10,000 accounts, 3 runs each: 788,845 transfers/s at 100K transfers (p99 10 ms) and 423,015 at 1M (184,105 to 505,657; p99 98 ms). RSS 3.0 GiB, data file up to 1.8 GB, deleted after each run.
+- `docs/protocol-comparison.md`, `scripts/plot_protocols.py`, `report/linux-smoke/protocols/` (summary.csv and two figures), and section 7 of `docs/class-report.md`.
+- `AGENTS.md`: the 16-worker legacy harness is allowed on the Linux VM only; the M4 cap stays 4.
+
+Commands:
+
+```sh
+./target/release/finite bench/m5-protocols.toml results/linux-smoke/m5-protocols
+scripts/run_commonware_legacy.sh /home/ubuntu/upstream/legacy-4664 results/linux-smoke/external/commonware-legacy
+scripts/run_tigerbeetle.sh /home/ubuntu/tb/tigerbeetle results/linux-smoke/external/tigerbeetle
+python3 scripts/plot_protocols.py results/linux-smoke report/linux-smoke/protocols   # 30 summary rows
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+```
+
+Deviations and risks:
+
+- The 16-worker run breaks the earlier 4-worker rule by explicit user approval, for the Linux VM only. It is oversubscribed (8 CPUs) and not comparable with Commonware's published 16-core numbers.
+- The legacy harness is an older, unmerged API than the pinned `commonware-clearing` 2026.11.0.
+- `gateway-model` is a model. Its settlement payload (net balance changes plus a 65-byte attestation) and enclave step are assumptions; Circle publishes neither.
+- The first `gateway-model` build used pure-Rust `k256` and completed about 3,400 payments/s. It was replaced by libsecp256k1 (about 15,700) before the recorded run; the k256 records were not kept.
+- TigerBeetle ran its own workload (unsigned transfers, one replica), not our trace. Its 1M-transfer runs vary 2.7 times on the shared disk.
+- The three systems use different units and timer boundaries. No cross-system ranking is supported.
+- `report/linux-smoke/claims.csv` does not cover the new numbers; `report/linux-smoke/protocols/summary.csv` does.
+
+Recommended next increment: rerun `bench/m5-protocols.toml` and `scripts/run_tigerbeetle.sh` on the M4 (not the Commonware legacy harness).
+
+## Previous Increment
 
 **Review and class report (requested after Stage 07; not a stage in the implementation plan)**
 

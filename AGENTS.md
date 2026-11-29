@@ -26,6 +26,7 @@ The design is the architectural source of truth. `PROGRESS.md` identifies the on
 - Never use mainnet funds, commit secrets, or add credentials to source files.
 - Keep benchmark process-tree RSS below 12 GiB and benchmark temporary data below 20 GiB.
 - Stop on more than 2 GiB of swap growth, unsafe disk pressure, loss of responsiveness, correctness divergence, or an unbounded workload.
+- Worker cap: at most 4 workers on the Apple M4. Commonware's legacy benchmark (PR #4664) hard-codes 16 workers and may run only on the Linux cloud-agent VM, through `scripts/run_commonware_legacy.sh`, labeled as Linux evidence.
 - Do not disable macOS thermal or power-management protections.
 - Cleanup commands may target only explicit paths created by this project.
 
