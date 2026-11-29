@@ -9,60 +9,34 @@
 
 ## Active Increment
 
-**Stage 07: one profile-guided optimization (optional)**
+**Review and class report (requested after Stage 07; not a stage in the implementation plan)**
 
-Status: Complete, pending PR review. Result: accepted as a throughput optimization with a stated latency cost; off by default.
+Status: Complete, pending PR review.
 
-### Profile and hypothesis
+- `docs/review.md`: what holds up, what is weaker than it looks, and which findings are worth presenting.
+- Close-size sweep, the design's M3 batch-size item: `bench/m3-close-{100,10000,100000}.toml`, 3 repetitions, no warmup. 72 records at the Stage 07 commit, all valid. With `m3-bajillion` (1,000) this gives four close sizes. Settlement bytes per accepted payment at 100K payments:
 
-- Profile: `sudo perf record -F 999 -g ./target/release/finite <config>` with the config `scenarios = [m1-uniform-100k]`, `bajillion = true`, `batch_size = 1000`, `warmups = 0`, `repetitions = 3`, at `ee2f383`; 65,812 samples. Self time: 92.4% ed25519 curve arithmetic and SHA-512, 2.2% SHA-256, 4.8% everything else (`docs/evidence/stage-07/profile-before.txt`). The raw `perf.data` is not checked in.
-- Hypothesis, committed in `8dad238` before the code change (`docs/evidence/stage-07/hypothesis.md`): grouping payer-signature checks with ed25519 batch verification raises the finite-trace completion rate of the three baseline strategies by at least 25% with identical decisions and balances, at the cost of higher acknowledgement latency.
-- The design's five candidates all target settlement, which the profile shows is under 5% of the run, so none was selected.
+| Workload | Strategy | 100 | 1,000 | 10,000 | 100,000 |
+|---|---|---:|---:|---:|---:|
+| Uniform | net-clearing | 39.6 | 36.2 | 17.4 | 2.0 |
+| Uniform | bajillion-partial | 137.3 | 132.3 | 101.5 | 49.8 |
+| Repeated pairs | net-clearing | 25.3 | 4.0 | 0.40 | 0.04 |
+| Repeated pairs | bajillion-partial | 87.6 | 13.8 | 1.39 | 0.14 |
 
-### What was changed
+- `bajillion-partial` completion rate rises with close size: 12,445 to 17,548 payments/s on uniform and 14,778 to 21,662 on repeated pairs. The baselines stay near 30,000.
+- `scripts/plot_class.py` and five figures in `report/linux-smoke/class/`; `docs/class-report.md` with findings and a proposed presentation structure.
+- `docs/report.md` finding 3 corrected to say the Bajillion close size on uniform depends on the close size.
 
-- `Admission::verify_many`: `ed25519_dalek::verify_batch` over a group, with a per-signature `verify_strict` pass when the group fails.
-- `Strategy::verify_many` and `Strategy::submit_verified`, with defaults that keep the old path. Implemented by `individual`, `ordered-batch` and `net-clearing`. `bajillion-partial` is unchanged and runs only at group size 1.
-- `verify_batches` in finite bench configs (default `[1]`) and a `verify_batch` column in every record. Each repetition runs every strategy at every group size in one shuffled order, so before and after share the binary, seeds and scenarios.
-- `bench/m4-verify-batch.toml` and `scripts/analyze_verify_batch.py`.
-- Unchanged: reference ledger, settlement, close boundaries, worker count (1), the saturation harness.
-
-### Result (Linux cloud agent; smoke evidence only)
-
-`m4-verify-batch` at `4145f0e`: 120 records, all valid against the reference ledger, peak RSS 0.03 GiB. Group size 1 against 64, 10 paired repetitions per cell, full table in `docs/evidence/stage-07/paired-summary.md`.
-
-| Metric (uniform 100K, individual) | Group 1 | Group 64 | Mean paired difference (95% half-width) |
-|---|---:|---:|---:|
-| Completion payments/s | 30,020 | 72,501 | +42,515 (514) |
-| CPU s per 1M accepted | 34.16 | 14.13 | about -20 |
-| Submit p50, us | 32.3 | 854.5 | about +821 |
-| Submit p99, us | 45.1 | 1,103.1 | +1,041 (39) |
-| Settlement bytes per accepted | 96.0 | 96.0 | 0 |
-
-- All six scenario and strategy cells improve by 42,150 to 42,563 payments/s (about 2.4 times); every interval excludes zero. The hypothesis threshold of 25% is exceeded.
-- Regression, as predicted: a payment waits for its whole group, so median submit latency rises about 26 times and p99 about 24 times. p99 stays near 1.1 ms, under the 10 ms saturation limit.
-- These are finite-trace completion rates on a closed loop. The change was not run through the open-loop saturation harness, so no sustainable-rate claim is made for it.
-
-### Completion gate
-
-Met: correctness unchanged on all 120 runs and the paired 95% interval excludes zero improvement. The latency increase is material, so the change is reported as a throughput and latency trade, not a free improvement, and is off by default.
-
-### Verification
+Verification:
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-./target/release/finite bench/m4-verify-batch.toml results/linux-smoke/m4-verify-batch
-python3 scripts/analyze_verify_batch.py results/linux-smoke/m4-verify-batch/records.csv 1 64
-git diff --check
+for c in 100 10000 100000; do ./target/release/finite bench/m3-close-$c.toml results/linux-smoke/m3-close-$c; done
+python3 scripts/plot_class.py results/linux-smoke report/linux-smoke/class
+python3 scripts/build_report.py results/linux-smoke /tmp/rep   # 157 claims, unchanged
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
-40 tests passed, 0 failed.
-
-### Non-goals
-
-- No second optimization, no group-size sweep, no saturation run of the grouped path, no M4 results, no change to the Bajillion adapter.
+Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
 
 ## Completed Increments
 
@@ -99,6 +73,10 @@ git diff --check
 
 - Stage 06 (Linux cloud agent; smoke evidence only):
   - `scripts/build_report.py`, `report/linux-smoke/` (summaries, two figures, `claims.csv` with 157 claims) and `docs/report.md`. Every measured row carries a claim id that maps to a scenario, bench config and raw file.
+
+- Stage 07 (Linux cloud agent; smoke evidence only):
+  - Profile: 92.4% of CPU samples in ed25519 arithmetic. Hypothesis committed before the change (`docs/evidence/stage-07/`).
+  - Grouped signature verification (`verify_batches`, off by default). `m4-verify-batch` at `4145f0e`: 120 valid records; group 64 against 1 gives +42,150 to +42,563 payments/s in all six cells (about 2.4 times), every paired 95% interval excludes zero; submit p99 rises from 45 to about 1,100 microseconds.
 
 ## Deviations
 
@@ -145,6 +123,10 @@ git diff --check
   - Before and after are two settings of one binary, not two commits. This keeps pairs interleaved in one process.
   - For group sizes above 1, `submit_seconds` is the run minus close and apply time, and every submit latency counts from the start of its group.
   - `docs/report.md` and `report/linux-smoke` were not regenerated and do not include this result.
+- Review and class report:
+  - Not an increment of the implementation plan; done at the user's request.
+  - The sweep uses 3 repetitions and no warmup. Bytes and entries are deterministic; its rates are indicative only.
+  - The class figures and the sweep are not in `claims.csv`.
 
 ## Risks
 
