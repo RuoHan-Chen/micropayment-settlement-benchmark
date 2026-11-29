@@ -41,6 +41,8 @@ pub struct Record {
     pub accounts: u32,
     pub payments: u64,
     pub batch_size: usize,
+    /// Payments per signature-verification group; 1 means one check per submit.
+    pub verify_batch: usize,
     pub workers: u32,
     pub storage: &'static str,
     pub accepted: u64,
@@ -121,6 +123,7 @@ fn measure(
     strategy: &mut dyn Strategy,
     trace: &[Payment],
     batch_size: usize,
+    verify_batch: usize,
     watchdog: &Watchdog,
     max_run: Duration,
 ) -> Measured {
@@ -156,24 +159,37 @@ fn measure(
 
     let cpu_start = process_cpu_seconds();
     let start = Instant::now();
-    for (index, payment) in trace.iter().enumerate() {
-        let submit_start = Instant::now();
-        let decision = strategy.submit(payment);
-        submit_nanos.push(submit_start.elapsed().as_nanos() as u64);
-        decisions.push(decision);
-        if strategy.pending() >= batch_size && !settle(strategy, &mut measured) {
-            measured.termination = Termination::CorrectnessFailure;
-            break;
-        }
-        if index % SAFETY_CHECK_INTERVAL == 0 {
-            if watchdog.over_limit() {
-                measured.termination = Termination::MemoryLimit;
-                break;
+    let mut index: usize = 0;
+    'groups: for group in trace.chunks(verify_batch) {
+        // Latency of every payment in a group counts from the start of the group's check.
+        let group_start = Instant::now();
+        let verified = if verify_batch > 1 {
+            strategy.verify_many(group)
+        } else {
+            None
+        };
+        for (position, payment) in group.iter().enumerate() {
+            let decision = match &verified {
+                Some(verified) => strategy.submit_verified(payment, verified[position]),
+                None => strategy.submit(payment),
+            };
+            submit_nanos.push(group_start.elapsed().as_nanos() as u64);
+            decisions.push(decision);
+            if strategy.pending() >= batch_size && !settle(strategy, &mut measured) {
+                measured.termination = Termination::CorrectnessFailure;
+                break 'groups;
             }
-            if start.elapsed() > max_run {
-                measured.termination = Termination::TimeLimit;
-                break;
+            if index.is_multiple_of(SAFETY_CHECK_INTERVAL) {
+                if watchdog.over_limit() {
+                    measured.termination = Termination::MemoryLimit;
+                    break 'groups;
+                }
+                if start.elapsed() > max_run {
+                    measured.termination = Termination::TimeLimit;
+                    break 'groups;
+                }
             }
+            index += 1;
         }
     }
     if measured.termination == Termination::Completed && !settle(strategy, &mut measured) {
@@ -248,13 +264,28 @@ pub fn run_scenario(
     let mut records = Vec::new();
 
     for round in 0..config.warmups + config.repetitions {
-        let mut order: Vec<usize> = (0..strategies.len()).collect();
+        let mut order: Vec<(usize, usize)> = (0..strategies.len())
+            .flat_map(|strategy_index| {
+                let grouped = strategies[strategy_index].verify_many(&[]).is_some();
+                config
+                    .verify_batches
+                    .iter()
+                    .filter(move |verify_batch| grouped || **verify_batch == 1)
+                    .map(move |verify_batch| (strategy_index, *verify_batch))
+            })
+            .collect();
         order.shuffle(&mut order_rng);
-        for (order_index, strategy_index) in order.into_iter().enumerate() {
+        for (order_index, (strategy_index, verify_batch)) in order.into_iter().enumerate() {
             let strategy = strategies[strategy_index].as_mut();
             watchdog.take_peak_rss();
-            let mut measured =
-                measure(strategy, &input.trace, config.batch_size, watchdog, max_run);
+            let mut measured = measure(
+                strategy,
+                &input.trace,
+                config.batch_size,
+                verify_batch,
+                watchdog,
+                max_run,
+            );
             let peak_rss_bytes = watchdog.take_peak_rss();
             if measured.termination == Termination::Completed
                 && !matches_reference(strategy, &measured.decisions, &input.reference)
@@ -271,6 +302,7 @@ pub fn run_scenario(
                     input,
                     environment,
                     strategy,
+                    verify_batch,
                     round.saturating_sub(config.warmups),
                     order_index,
                     peak_rss_bytes,
@@ -293,6 +325,7 @@ fn build_record(
     input: &ScenarioInput,
     environment: &Environment,
     strategy: &dyn Strategy,
+    verify_batch: usize,
     repetition: u32,
     order_index: usize,
     peak_rss_bytes: u64,
@@ -305,7 +338,12 @@ fn build_record(
         .count() as u64;
     let rejected = measured.decisions.len() as u64 - accepted;
     measured.submit_nanos.sort_unstable();
-    let submit_seconds = measured.submit_nanos.iter().sum::<u64>() as f64 / 1e9;
+    // Grouped latencies overlap, so their sum is not time spent; use the run minus settlement.
+    let submit_seconds = if verify_batch > 1 {
+        (measured.total - measured.close - measured.apply).as_secs_f64()
+    } else {
+        measured.submit_nanos.iter().sum::<u64>() as f64 / 1e9
+    };
     let settles_on_submit = measured.closes == 0;
     // A strategy without a close step settles one full payment record per accepted payment.
     let (entries, bytes) = if settles_on_submit {
@@ -328,6 +366,7 @@ fn build_record(
         accounts: scenario.accounts,
         payments: scenario.payments,
         batch_size: config.batch_size,
+        verify_batch,
         workers: 1,
         storage: "memory",
         accepted,
@@ -372,6 +411,7 @@ mod tests {
             name: "test".to_string(),
             scenarios: Vec::new(),
             bajillion: false,
+            verify_batches: vec![1, 16],
             batch_size: 50,
             warmups: 1,
             repetitions: 2,
@@ -391,7 +431,8 @@ mod tests {
         let (config, input) = (config(), input());
         let watchdog = Watchdog::start(u64::MAX, Duration::from_millis(10));
         let records = run_scenario(&config, &input, &Environment::capture(), &watchdog, |_| {});
-        assert_eq!(records.len(), 6);
+        assert_eq!(records.len(), 12);
+        assert_eq!(records.iter().filter(|r| r.verify_batch == 16).count(), 6);
         for record in &records {
             assert!(record.valid, "{} was invalid", record.strategy);
             assert_eq!(record.accepted, input.reference.counts.accepted);

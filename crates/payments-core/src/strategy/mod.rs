@@ -84,6 +84,18 @@ pub trait Strategy {
     /// Verifies and admits one payment. Acceptance is final for the caller.
     fn submit(&mut self, payment: &Payment) -> Decision;
 
+    /// Checks the payer signatures of `payments` as a group, without touching ledger state.
+    /// Returns `None` when the strategy has no grouped check.
+    fn verify_many(&self, _payments: &[Payment]) -> Option<Vec<bool>> {
+        None
+    }
+
+    /// Admits one payment whose signature check already ran, with result `verified`. Strategies
+    /// without a grouped check ignore `verified` and check the payment themselves.
+    fn submit_verified(&mut self, payment: &Payment, _verified: bool) -> Decision {
+        self.submit(payment)
+    }
+
     /// Accepted payments not yet covered by a close.
     fn pending(&self) -> usize;
 

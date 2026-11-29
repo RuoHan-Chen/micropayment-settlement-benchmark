@@ -26,6 +26,14 @@ impl Strategy for Individual {
         self.state.admit(payment)
     }
 
+    fn verify_many(&self, payments: &[Payment]) -> Option<Vec<bool>> {
+        Some(self.state.verify_many(payments))
+    }
+
+    fn submit_verified(&mut self, payment: &Payment, verified: bool) -> Decision {
+        self.state.admit_with(payment, || verified)
+    }
+
     fn pending(&self) -> usize {
         0
     }

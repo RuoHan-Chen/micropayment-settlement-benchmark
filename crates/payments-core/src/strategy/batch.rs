@@ -46,6 +46,15 @@ fn transfer(balances: &mut [u64], payment: &Payment) -> Result<(), ApplyError> {
     Ok(())
 }
 
+impl OrderedBatch {
+    fn record(&mut self, payment: &Payment, decision: Decision) -> Decision {
+        if decision == Decision::Accepted {
+            self.queue.push(payment.clone());
+        }
+        decision
+    }
+}
+
 impl Strategy for OrderedBatch {
     fn name(&self) -> &'static str {
         "ordered-batch"
@@ -53,10 +62,16 @@ impl Strategy for OrderedBatch {
 
     fn submit(&mut self, payment: &Payment) -> Decision {
         let decision = self.admission.admit(payment);
-        if decision == Decision::Accepted {
-            self.queue.push(payment.clone());
-        }
-        decision
+        self.record(payment, decision)
+    }
+
+    fn verify_many(&self, payments: &[Payment]) -> Option<Vec<bool>> {
+        Some(self.admission.verify_many(payments))
+    }
+
+    fn submit_verified(&mut self, payment: &Payment, verified: bool) -> Decision {
+        let decision = self.admission.admit_with(payment, || verified);
+        self.record(payment, decision)
     }
 
     fn pending(&self) -> usize {

@@ -36,13 +36,8 @@ fn net_balance(balance: u64, account: u32, delta: i128) -> Result<u64, ApplyErro
     u64::try_from(updated).map_err(|_| ApplyError::Overflow(account))
 }
 
-impl Strategy for NetClearing {
-    fn name(&self) -> &'static str {
-        "net-clearing"
-    }
-
-    fn submit(&mut self, payment: &Payment) -> Decision {
-        let decision = self.admission.admit(payment);
+impl NetClearing {
+    fn record(&mut self, payment: &Payment, decision: Decision) -> Decision {
         if decision == Decision::Accepted {
             let amount = i128::from(payment.amount);
             *self.deltas.entry(payment.payer).or_insert(0) -= amount;
@@ -50,6 +45,26 @@ impl Strategy for NetClearing {
             self.pending += 1;
         }
         decision
+    }
+}
+
+impl Strategy for NetClearing {
+    fn name(&self) -> &'static str {
+        "net-clearing"
+    }
+
+    fn submit(&mut self, payment: &Payment) -> Decision {
+        let decision = self.admission.admit(payment);
+        self.record(payment, decision)
+    }
+
+    fn verify_many(&self, payments: &[Payment]) -> Option<Vec<bool>> {
+        Some(self.admission.verify_many(payments))
+    }
+
+    fn submit_verified(&mut self, payment: &Payment, verified: bool) -> Decision {
+        let decision = self.admission.admit_with(payment, || verified);
+        self.record(payment, decision)
     }
 
     fn pending(&self) -> usize {

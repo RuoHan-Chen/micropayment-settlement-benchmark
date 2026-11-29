@@ -12,6 +12,11 @@ pub struct BenchConfig {
     /// Also run the partial Bajillion adapter (normalized mechanism, no QMDB).
     #[serde(default)]
     pub bajillion: bool,
+    /// Signature-verification group sizes to run. 1 checks each signature on submit; larger
+    /// values batch-verify that many payments before admitting them in order. Strategies
+    /// without a grouped check run only at 1.
+    #[serde(default = "default_verify_batches")]
+    pub verify_batches: Vec<usize>,
     /// Accepted payments per close for the batched strategies.
     #[serde(default = "default_batch_size")]
     pub batch_size: usize,
@@ -45,6 +50,10 @@ impl Default for Limits {
     }
 }
 
+fn default_verify_batches() -> Vec<usize> {
+    vec![1]
+}
+
 fn default_batch_size() -> usize {
     1_000
 }
@@ -62,6 +71,9 @@ impl BenchConfig {
         let config: Self = toml::from_str(&std::fs::read_to_string(path)?)?;
         if config.scenarios.is_empty() {
             return Err("at least one scenario is required".into());
+        }
+        if config.verify_batches.is_empty() || config.verify_batches.contains(&0) {
+            return Err("verify_batches must hold positive group sizes".into());
         }
         if config.batch_size == 0 || config.repetitions == 0 {
             return Err("batch_size and repetitions must be positive".into());

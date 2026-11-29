@@ -40,6 +40,41 @@ impl Admission {
         })
     }
 
+    /// Checks the payer signature of each payment, as a group. Entry `i` is false when payment
+    /// `i` names an unknown payer or its signature is invalid.
+    ///
+    /// The group is first checked with ed25519 batch verification. If that fails, every
+    /// signature is checked on its own with `verify_strict`, so one bad signature costs one
+    /// extra pass and cannot reject its neighbours.
+    pub fn verify_many(&self, payments: &[Payment]) -> Vec<bool> {
+        let mut known = Vec::with_capacity(payments.len());
+        let mut messages = Vec::with_capacity(payments.len());
+        let mut signatures = Vec::with_capacity(payments.len());
+        let mut keys = Vec::with_capacity(payments.len());
+        for (index, payment) in payments.iter().enumerate() {
+            if let Some(key) = self.keys.get(payment.payer as usize) {
+                known.push(index);
+                messages.push(payment.signing_message());
+                signatures.push(Signature::from_bytes(&payment.signature));
+                keys.push(*key);
+            }
+        }
+        let mut verified = vec![false; payments.len()];
+        let message_refs: Vec<&[u8]> = messages.iter().map(|message| message.as_ref()).collect();
+        if ed25519_dalek::verify_batch(&message_refs, &signatures, &keys).is_ok() {
+            for index in known {
+                verified[index] = true;
+            }
+        } else {
+            for (position, index) in known.into_iter().enumerate() {
+                verified[index] = keys[position]
+                    .verify_strict(message_refs[position], &signatures[position])
+                    .is_ok();
+            }
+        }
+        verified
+    }
+
     /// Like the strategies' admission, but the caller supplies the payer-authorization check.
     /// `authorized` runs at the position of the signature check and only for in-range accounts.
     pub fn admit_with(&mut self, payment: &Payment, authorized: impl FnOnce() -> bool) -> Decision {
@@ -84,5 +119,54 @@ impl Admission {
         self.balances.fill(self.initial_balance);
         self.next_seq.fill(0);
         self.seen_ids.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generator::TraceGenerator;
+    use crate::strategy;
+
+    fn scenario() -> Scenario {
+        let mut scenario = Scenario::new(11, 300);
+        scenario.accounts = 20;
+        scenario
+    }
+
+    #[test]
+    fn a_forged_signature_fails_alone_in_a_verified_group() {
+        let scenario = scenario();
+        let mut payments: Vec<Payment> = TraceGenerator::new(&scenario).take(40).collect();
+        payments[7].signature[3] ^= 1;
+        payments[21].payer = scenario.accounts;
+        let verified = Admission::new(&scenario).verify_many(&payments);
+        for (index, verified) in verified.iter().enumerate() {
+            assert_eq!(*verified, index != 7 && index != 21, "payment {index}");
+        }
+    }
+
+    #[test]
+    fn grouped_verification_gives_the_decisions_of_per_payment_submission() {
+        let scenario = scenario();
+        let mut payments: Vec<Payment> = TraceGenerator::new(&scenario).collect();
+        payments[5].signature[0] ^= 1;
+        for (mut single, mut grouped) in strategy::all(&scenario)
+            .into_iter()
+            .zip(strategy::all(&scenario))
+        {
+            for group in payments.chunks(16) {
+                let verified = grouped.verify_many(group).unwrap();
+                for (payment, verified) in group.iter().zip(verified) {
+                    assert_eq!(
+                        grouped.submit_verified(payment, verified),
+                        single.submit(payment),
+                        "{}",
+                        single.name()
+                    );
+                }
+            }
+            assert_eq!(grouped.admitted_balances(), single.admitted_balances());
+        }
     }
 }
