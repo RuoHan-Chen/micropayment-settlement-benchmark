@@ -4,6 +4,7 @@ use crate::watchdog::Watchdog;
 use payments_commonware::BajillionPartial;
 use payments_core::strategy::{self, hash_balances, Strategy};
 use payments_core::{Decision, Payment, Run, Scenario, TraceGenerator};
+use payments_gateway_model::GatewayModel;
 use rand::seq::SliceRandom;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -244,14 +245,21 @@ pub fn run_scenario(
     mut on_record: impl FnMut(&Record),
 ) -> Vec<Record> {
     let mut strategies = strategy::all(&input.scenario);
+    // The simulated senders sign every request here, before any measured interval.
+    let decisions: Vec<Decision> = input
+        .reference
+        .manifest
+        .iter()
+        .map(|entry| entry.decision)
+        .collect();
+    if config.gateway_model {
+        strategies.push(Box::new(GatewayModel::new(
+            &input.scenario,
+            &input.trace,
+            &decisions,
+        )));
+    }
     if config.bajillion {
-        // The simulated senders sign every request here, before any measured interval.
-        let decisions: Vec<Decision> = input
-            .reference
-            .manifest
-            .iter()
-            .map(|entry| entry.decision)
-            .collect();
         strategies.push(Box::new(BajillionPartial::new(
             &input.scenario,
             &input.trace,
@@ -411,6 +419,7 @@ mod tests {
             name: "test".to_string(),
             scenarios: Vec::new(),
             bajillion: false,
+            gateway_model: false,
             verify_batches: vec![1, 16],
             batch_size: 50,
             warmups: 1,

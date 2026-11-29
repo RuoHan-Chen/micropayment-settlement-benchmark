@@ -12,6 +12,10 @@ pub struct BenchConfig {
     /// Also run the partial Bajillion adapter (normalized mechanism, no QMDB).
     #[serde(default)]
     pub bajillion: bool,
+    /// Also run the local model of Circle Gateway's published mechanism. It is a model, not
+    /// Circle's service.
+    #[serde(default)]
+    pub gateway_model: bool,
     /// Signature-verification group sizes to run. 1 checks each signature on submit; larger
     /// values batch-verify that many payments before admitting them in order. Strategies
     /// without a grouped check run only at 1.
