@@ -49,7 +49,17 @@ The design is the architectural source of truth. `PROGRESS.md` identifies the on
 
 ## Current Commands
 
-No project Rust toolchain is pinned yet; Stage 01 pins one at 1.95 or newer. Commonware evidence commands verified in Stage 00 (full, non-sparse checkout of Commonware at `40723078231ef912d06e98f88583467d8a845585`):
+The Rust toolchain is pinned to 1.95.0 by `rust-toolchain.toml`. Local verification gate, run before each pull request:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo run --release -p payments-core --bin smoke -- scenarios/smoke.toml
+cargo run --release -p payments-core --bin smoke -- scenarios/m0-uniform-10k.toml
+```
+
+Commonware evidence command verified in Stage 00 (full, non-sparse checkout of Commonware at `40723078231ef912d06e98f88583467d8a845585`):
 
 ```sh
 cargo test -p commonware-clearing --locked -j 4

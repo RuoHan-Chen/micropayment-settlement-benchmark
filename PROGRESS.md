@@ -4,43 +4,49 @@
 
 - Design: approved, reviewed through three adversarial rounds, final review score 9/10.
 - Repository setup: complete locally.
-- Implementation: Stage 00 complete; Stage 01 not started.
+- Implementation: Stage 00 and Stage 01 complete; Stage 02 not started.
 - Authoritative benchmark machine: Apple M4, 24 GB RAM, macOS.
 
 ## Active Increment
 
-**Stage 00: feasibility and related-systems spike**
+**Stage 01: workspace and correctness foundation**
 
-Status: Complete, pending PR review. Evidence: `docs/stage-00-evidence.md`.
+Status: Complete, pending PR review.
 
 ### Objective
 
-Verify the current Commonware crate and the separate legacy benchmark harness, research the safety/performance differences among Commonware, Circle Gateway, and TigerBeetle, and decide whether a partial current-Bajillion adapter is feasible.
+Create the workspace components needed for deterministic correctness: scenario schema, compact signed payment trace and seeded generator, reference ledger, ordered acceptance manifest with checkpoint hashes, tests, and a local verification gate.
 
-### Preliminary read-only findings to reproduce
+### Reference-ledger rules
 
-- `commonware-clearing` v2026.11.0 requires Rust 1.95 or newer and is ALPHA.
-- Merged PR #5591 provides protocol helpers and end-to-end tests but no clearing benchmark target.
-- The published benchmark harness is on closed, unmerged PR #4664 at commit `dd6d60c`, fetchable through `refs/pull/4664/head`, and uses an older API.
-- Its direct `cargo bench` path hard-codes 16 worker threads. Stage 00 must use `publication.py --workers 4` or leave the 16-thread path unexecuted and record the safety deviation.
-- Most current operator and validator check/settle helpers are store-free; the validator's final apply path uses QMDB. This suggests a partial adapter may be feasible, but no adapter has been built.
+- Checks run in this order: duplicate payment ID, account range, Ed25519 signature, malformed (self-payment or zero amount), per-payer sequence, funds.
+- A rejected payment changes no balance and does not advance the payer's sequence, but its ID is recorded as seen.
+- Accepted credits are spendable immediately by later payments in trace order.
+- The 1 through 100 amount range applies to valid generated payments; injected insufficient-funds records exceed it by design.
 
 ### Completion gate
 
-Record all of:
+Identical traces reproduce from the same seed and the reference ledger passes conservation, rejection, duplicate, and replay invariants. Met; see results below.
 
-1. A pinned successful smoke run through the merged crate's end-to-end tests, or complete reproducible blocker evidence.
-2. A pinned attempt at the legacy PR #4664 harness using `publication.py --workers 4` and its smallest safe fixture, labeled as historical and unpublished. If that wrapper cannot cover the required path, record the hard-coded 16-worker requirement without running it.
-3. A source-backed comparison of Commonware, Circle Gateway, and TigerBeetle covering fast path, settlement representation, safety guarantees, published measurements, and missing measurements.
-4. A go/no-go recommendation for a partial current-Bajillion adapter, including the treatment of QMDB application.
+### Verification (Linux cloud agent, rustc 1.95.0; correctness evidence only)
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo run --release -p payments-core --bin smoke -- scenarios/smoke.toml
+cargo run --release -p payments-core --bin smoke -- scenarios/m0-uniform-10k.toml
+git diff --check
+```
+
+- Format, clippy and `git diff --check`: clean.
+- `cargo test --workspace`: 11 passed, 0 failed. Covers each rejection reason, check ordering, 100/1,000/10,000-payment traces on uniform and repeated-pair workloads, and a 64-case property test.
+- `smoke.toml` (seed 7, 100 accounts, 100 payments, 5% injection): 96 accepted, 2 duplicate, 1 out-of-order, 1 insufficient-funds; all three invariants true; trace checksum `2aaf4895...`, final hash `44f4b421...`.
+- `m0-uniform-10k.toml` (seed 1, 10,000 accounts, 10,000 payments): 9,908 accepted, 31 duplicate, 31 out-of-order, 30 insufficient-funds; realized rejection rate 0.92%; all three invariants true; trace checksum `53753449...`, final hash `ada9bc1d...`.
 
 ### Non-goals
 
-- Do not scaffold the controlled benchmark workspace.
-- Do not implement settlement strategies.
-- Do not implement the Bajillion adapter during this stage.
-- Do not add durable storage, saturation tests, Circle traffic, or optimizations.
-- Do not use paid cloud resources.
+- No settlement strategies, timing, benchmark harness, watchdog, Commonware dependency, durable storage, saturation tests or CI.
 
 ## Completed Increments
 
@@ -57,6 +63,9 @@ Record all of:
 - The current-crate tests need a full (non-sparse) workspace checkout; the first sparse attempt failed with a missing `actor/Cargo.toml`.
 - The legacy harness was not executed. Its 16-worker requirement is recorded as an unexecuted safety deviation.
 - The preliminary finding that validator settle is store-free was wrong. `Checked::settle` stages QMDB batches.
+- Stage 01 ran on a Linux cloud agent, not the M4. Its results are correctness evidence only.
+- Stage 01 covers the scenario schema and trace format from the design's Day 1 list. The result schema and safety watchdog are left to Stage 03, where the implementation plan places measurement.
+- Dependencies are built at `opt-level = 3` in the dev profile so signature-heavy tests stay fast.
 
 - The merged current Commonware crate has no official clearing benchmark target. Stage 00 now uses current end-to-end tests for smoke evidence and the unmerged PR #4664 harness only for labeled historical replication.
 
@@ -65,7 +74,9 @@ Record all of:
 - `commonware-clearing` is ALPHA; pin commit `40723078` and expect API breaks on upgrade.
 - No published operator acknowledgement-throughput number exists, so the external comparison relies on settlement-stage timings only.
 - The partial adapter excludes QMDB, so its results must be labeled normalized-mechanism rather than native-guarantee.
+- The reference ledger records an ID as seen before checking the signature, so a forged record can block a later valid record with the same ID. The generator never emits this case; strategies must copy the rule to match the manifest.
+- The manifest holds one entry per payment in memory (about 40 bytes each), which is fine up to the 10M-payment scenario cap.
 
 ## Recommended Next Increment
 
-Stage 01: workspace and correctness foundation. Pin a Rust toolchain of 1.95 or newer in `rust-toolchain.toml`, then add the trace generator, reference ledger, and local verification gate.
+Stage 02: three required strategies (individual apply, ordered batch apply, plain net clearing) behind the shared lifecycle, each reproducing the reference acceptance manifest and checkpoints.
