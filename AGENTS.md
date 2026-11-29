@@ -73,6 +73,9 @@ Finite-trace results and plots (`<machine>` is `linux-smoke` or `m4`; the plot s
 cargo run --release -p payments-bench --bin finite -- bench/m1-core.toml results/<machine>/m1-core
 cargo run --release -p payments-bench --bin finite -- bench/m1-1m.toml results/<machine>/m1-1m
 python3 scripts/plot_finite.py results/<machine>/plots results/<machine>/m1-core results/<machine>/m1-1m
+cargo run --release -p payments-bench --bin saturation -- bench/m1b-smoke.toml /tmp/payments-sat-smoke
+cargo run --release -p payments-bench --bin saturation -- bench/m1b-saturation.toml results/<machine>/m1b-saturation
+python3 scripts/analyze_saturation.py results/<machine>/m1b-saturation results/<machine>/m1b-saturation/analysis
 ```
 
 Run `m1-1m` only after `m1-core` completes with every record valid. Commit code before running so records carry a clean commit.

@@ -4,33 +4,34 @@
 
 - Design: approved, reviewed through three adversarial rounds, final review score 9/10.
 - Repository setup: complete locally.
-- Implementation: Stages 00 through 03 complete; Stage 04 not started.
+- Implementation: Stages 00 through 04 complete; Stage 05 not started.
 - Authoritative benchmark machine: Apple M4, 24 GB RAM, macOS.
 
 ## Active Increment
 
-**Stage 03: finite-trace benchmark harness**
+**Stage 04: minimum saturation and analysis**
 
 Status: Complete, pending PR review.
 
 ### Objective
 
-Time the three strategies on fixed traces, sample memory, stop on unsafe resource use, and write raw JSON/CSV records and initial plots. Completion throughput here is not sustainable ingress throughput.
+Offer load on an open-loop schedule and find, for each strategy, the highest confirmed rate that meets the FR6 sustainability criteria.
 
 ### What was added
 
-- `crates/payments-bench`: `finite` binary, bench configuration, environment capture, memory watchdog, JSONL/CSV output.
-- One run: the trace and reference manifest are built before timing. The measured loop submits each payment, closes and applies whenever `batch_size` accepted payments are pending, then does one final close. Decisions and the final settled hash are compared with the reference after timing; a mismatch marks the record `correctness_failure` and stops the bench.
-- Per record: commit, dirty flag, Rust version, OS, hardware, build profile, strategy, scenario, seed, configuration, repetition, order index, termination reason, total/submit/close/apply seconds, submit p50/p95/p99, completion and settlement throughput, CPU seconds, peak RSS, closes, settlement entries and bytes, entry and byte compression, signature verifications, trace checksum and final hash.
-- Strategy order is reshuffled every repetition from `order_seed`. One warm-up round is discarded, then five measured repetitions.
-- Safety stops: resident memory above `max_rss_gib` (capped at 12), more than 2 GiB of swap growth, or one strategy run longer than `max_run_seconds` (capped at 60). A stop writes the partial records and exits nonzero.
-- `individual` settlement record: one 96-byte payment record per accepted payment, so its entry and byte compression are 1.0 by definition.
-- `scripts/plot_finite.py` (needs matplotlib) writes `finite-overview.png` and `summary.csv`.
-- Scenarios `m1-{uniform,repeated-pairs}-{10k,100k,1m}.toml`; benches `bench/smoke.toml`, `bench/m1-core.toml`, `bench/m1-1m.toml`.
+- `crates/payments-bench/src/saturation.rs` and the `saturation` binary.
+- Stream: one deterministic non-repeating trace sized for the longest phase at the highest rate (capped at 10M payments). Every point uses a prefix of it, so all strategies and rates see the same payments. Reference decisions are computed once before timing.
+- Scheduler: payment `i` is due at `i / rate` on a monotonic clock. One worker spins until the next payment is due, submits it, and closes and applies when `batch_size` accepted payments are pending. Latency is acknowledgement time minus scheduled time, so time spent queued counts.
+- Unfinished payments count as slower than every finished one. If the p99 rank falls on an unfinished payment, p99 is recorded as empty and the point fails.
+- Queue depth (arrived minus processed) is sampled every `queue_sample_interval_ms`. The final window is the last 25% of the measurement interval and must hold at least 20 samples; the slope is a least-squares fit with a one-sided 95% upper bound.
+- Search: a short closed-loop calibration sets the rate ceiling (1.5 times the calibrated rate). Screening doubles the rate from ceiling/32 until a point fails, then bisects four times. Confirmed rates are 50%, 70%, 80% and 90% of each strategy's screening knee, merged when within 5%, and every strategy runs every confirmed rate five times in a fresh random order per repetition.
+- Per point: all Stage 03 environment fields, offered/acknowledged/accepted counts, p50/p95/p99/max latency, final and maximum queue depth, slope and bound, each criterion as its own pass flag, CPU seconds and peak RSS. `queue.csv` holds every queue sample of the confirmed points.
+- `scripts/analyze_saturation.py` writes `sustainable.csv` (per-strategy sustainable rate and the paired difference against `individual` with a 95% interval), `confirmed-points.csv` and `saturation-overview.png`.
+- Configs: `bench/m1b-saturation.toml`, `bench/m1b-near-knee.toml`, `bench/m1b-smoke.toml`; scenario `scenarios/m1b-uniform-stream.toml`.
 
 ### Completion gate
 
-Valid raw results and initial plots for uniform and repeated-pair workloads. Met on the Linux cloud agent as smoke evidence; the M4 run is still required for headline numbers.
+Confirmed sustainable-throughput points for the three required strategies with paired evidence and no correctness failures. Met on the Linux cloud agent as smoke evidence; the M4 run is still required for headline numbers.
 
 ### Verification (Linux cloud agent, Intel Xeon, 8 logical CPUs, 31.3 GiB, rustc 1.95.0; smoke evidence only)
 
@@ -38,33 +39,31 @@ Valid raw results and initial plots for uniform and repeated-pair workloads. Met
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo run --release -p payments-bench --bin finite -- bench/smoke.toml /tmp/payments-smoke
-cargo run --release -p payments-bench --bin finite -- bench/m1-core.toml results/linux-smoke/m1-core
-cargo run --release -p payments-bench --bin finite -- bench/m1-1m.toml results/linux-smoke/m1-1m
-python3 scripts/plot_finite.py results/linux-smoke/plots results/linux-smoke/m1-core results/linux-smoke/m1-1m
+cargo run --release -p payments-bench --bin saturation -- bench/m1b-smoke.toml /tmp/payments-sat-smoke
+./target/release/saturation bench/m1b-near-knee.toml results/linux-smoke/m1b-near-knee
+./target/release/saturation bench/m1b-saturation.toml results/linux-smoke/m1b-saturation
+python3 scripts/analyze_saturation.py results/linux-smoke/m1b-saturation results/linux-smoke/m1b-saturation/analysis
 git diff --check
 ```
 
-- Format, clippy and `git diff --check`: clean. `cargo test --workspace`: 27 passed, 0 failed (5 new harness tests, including the time-limit, memory-limit and correctness-failure stops).
-- `m1-core`: 60 records, all valid, clean worktree at `86ce4c3`. `m1-1m`: 30 records, all valid, 22:00 wall time, process peak RSS 0.22 GiB (budget 12 GiB).
-- Medians over five repetitions, in-memory, 1 worker, batch 1,000. Linux smoke numbers, not headline results:
+- Format, clippy and `git diff --check`: clean. `cargo test --workspace`: 33 passed, 0 failed (6 new saturation tests).
+- `m1b-saturation` at clean commit `7b2f60c`: 104 points (44 screening, 60 confirmed), all `completed`, zero correctness failures, peak RSS 0.18 GiB.
+- Screening knees: individual 29,868/s, ordered-batch 29,868/s, net-clearing 28,602/s. Confirmed rates: 14,301, 20,021, 22,882 and 25,742 payments/s.
+- Sustainable offered rate over five paired repetitions (uniform, in-memory, 1 worker, batch 1,000, p99 limit 10 ms). Linux smoke numbers, not headline results:
 
-| Scenario | Strategy | Completion (accepted/s) | Submit p99 (us) | Bytes per accepted | Entry compression |
-|---|---|---:|---:|---:|---:|
-| uniform 1M | individual | 30,020 | 43.2 | 96.0 | 1.00 |
-| uniform 1M | ordered-batch | 30,146 | 43.1 | 96.0 | 1.00 |
-| uniform 1M | net-clearing | 29,865 | 44.8 | 36.2 | 0.55 |
-| repeated pairs 1M | individual | 29,899 | 44.5 | 96.0 | 1.00 |
-| repeated pairs 1M | ordered-batch | 29,914 | 44.9 | 96.0 | 1.00 |
-| repeated pairs 1M | net-clearing | 29,986 | 44.4 | 4.0 | 5.03 |
+| Strategy | Median | Min | Max | Mean difference vs individual (95% interval) |
+|---|---:|---:|---:|---:|
+| individual | 25,742 | 22,882 | 25,742 | n/a |
+| ordered-batch | 25,742 | 22,882 | 25,742 | +572 (plus or minus 1,588) |
+| net-clearing | 25,742 | 20,021 | 25,742 | -572 (plus or minus 2,971) |
 
-The 10K and 100K rows are within 2% of these; see `results/linux-smoke/plots/summary.csv`.
-
-- Finding: completion throughput is the same for all three strategies (about 30K accepted/s). Each payment costs about 33 us to submit, almost all of it the Ed25519 signature check, while close plus apply is under 0.1% of the run. In memory, the strategies differ only in settlement size.
+- Finding: the three strategies sustain the same rate. Both paired intervals include zero, and the median is the highest rate confirmed (90% of the knee), so the true limit lies between 25,742/s and the knee near 29,900/s. This matches Stage 03: the signature check sets the service time and the settlement strategy does not move it in memory.
+- 46 of 60 confirmed points are sustainable. 10 fail only the p99 limit; the other 4 also fail the slope bound, and 2 of those the final-queue limit. The failures are scattered across rates (for example net-clearing passes 3 of 5 at 14,301/s and 4 of 5 at 22,882/s), which points to host stalls rather than load.
+- `m1b-near-knee` (first run, 75 points, clean commit `b160108`): confirmed only at 90%, 95% and 100% of the knee. 11 of 45 points passed, with no monotonic relation to rate. Kept as evidence that p99 this close to capacity is governed by host jitter on this VM.
 
 ### Non-goals
 
-- No saturation or open-loop load, concurrency, durable storage, Commonware adapter, CPU profiles or CI.
+- No concurrency above one worker, durable storage, Commonware adapter, CPU profiles, optimization or CI.
 
 ## Completed Increments
 
@@ -84,6 +83,10 @@ The 10K and 100K rows are within 2% of these; see `results/linux-smoke/plots/sum
   - `individual`, `ordered-batch` and `net-clearing` behind `payments_core::strategy::Strategy`, with shared admission and a `replay` checker.
   - All three match the reference decisions, checkpoints and final hash on the uniform and repeated-pair workloads at 100, 1,000 and 10,000 payments.
 
+- Stage 03 (Linux cloud agent; smoke evidence only):
+  - `finite` harness with watchdog, JSONL/CSV records and plots. `m1-core` 60 records and `m1-1m` 30 records, all valid, peak RSS 0.22 GiB.
+  - All three strategies complete at about 30K accepted/s (uniform and repeated pairs, 1M payments). Net clearing settles 36 bytes per accepted payment on uniform and 4 on repeated pairs, against 96 for the other two. See `results/linux-smoke/plots/summary.csv`.
+
 ## Deviations
 
 - Stage 00 ran on a Linux cloud agent, not the M4. No headline numbers were produced.
@@ -101,6 +104,12 @@ The 10K and 100K rows are within 2% of these; see `results/linux-smoke/plots/sum
 - The first `m1-repeated-pairs-100k` run rejected 80% of payments because the 100 payers drained their 10,000-unit balances. The repeated-pair M1 scenarios now start at 10,000,000 units; the bad results were discarded before commit.
 - The swap-growth stop was added after the committed result runs. It does not touch the measured loop, and the records carry the commit they ran at (`86ce4c3` and its results-only successor).
 - The watchdog does not watch disk, because the harness writes only its result files (under 1 MB).
+- Stage 04 ran on a Linux cloud agent. Its rates are smoke evidence only; rerun on the M4 for headline numbers.
+- Queue-slope criterion: FR6 requires the 95% upper bound of the final-window slope to be at most zero. A queue that is flat at zero has a bound just above zero, so the strict test passed only 2 of 60 confirmed points. The harness passes a point when the bound is at most `queue_slope_tolerance` times the offered rate (0.1%, about 26 payments/s of growth at the top rate) and records the strict result as `pass_queue_slope_strict`. The design should adopt a tolerance or a different stationarity test.
+- Screening retries a failing rate once and fails it only if both attempts fail. Without this, one host stall inside a 10-second window failed rates as low as 20% of capacity and put the knees at 5K to 24K/s. Both attempts are recorded.
+- Confirmed rates are 50% to 90% of the knee rather than a bracket around it. Sustainable throughput is therefore resolved to the nearest confirmed rate below the knee, not to the knee.
+- Saturation covers the uniform workload only. Stage 03 showed the repeated-pair service time is the same.
+- The scheduler and the strategy share one thread, and the thread spins while idle, so CPU seconds equal wall time and are not a cost measure for saturation points.
 
 - The merged current Commonware crate has no official clearing benchmark target. Stage 00 now uses current end-to-end tests for smoke evidence and the unmerged PR #4664 harness only for labeled historical replication.
 
@@ -117,7 +126,9 @@ The 10K and 100K rows are within 2% of these; see `results/linux-smoke/plots/sum
 - Peak RSS is sampled for the whole process, which also holds the shared trace and manifest, so it is the same for every strategy in a scenario and does not isolate strategy memory.
 - Signature verification dominates the in-memory path, so strategy differences in completion time are within run-to-run noise. Stage 04 saturation points are likely to coincide for the same reason.
 - Submit latency is service time per payment on a closed loop. It is not latency under load; Stage 04 measures that from scheduled send times.
+- Saturation p99 on a shared VM is sensitive to host stalls: at 90% load a stall takes about nine times its length to drain. Expect cleaner results on the M4, and rerun a point before reading meaning into a single failure.
+- Only the uniform arrival process is tested. Bursty arrivals would lower the sustainable rate for every strategy.
 
 ## Recommended Next Increment
 
-Stage 04: minimum saturation and analysis. Add the non-repeating stream, the open-loop scheduler, queue sampling, the p99 limit and the queue-slope criterion, and find confirmed sustainable-throughput points for the three strategies.
+Stage 05: native Commonware evidence. Integrate the partial Bajillion adapter over the store-free helpers if it fits without semantic distortion, keep QMDB application in the native-guarantee track, and record an explicit comparison-layer decision.
