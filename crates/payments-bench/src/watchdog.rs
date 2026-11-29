@@ -4,8 +4,11 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
-/// Samples this process's resident memory on a background thread and raises a stop flag when
-/// it crosses the limit. The harness is a single process, so this is the whole process tree.
+/// Most swap growth tolerated during a harness run.
+const MAX_SWAP_GROWTH_BYTES: u64 = 2 << 30;
+
+/// Samples this process's resident memory and system swap use on a background thread and
+/// raises a stop flag when either crosses its limit. The harness is a single process, so this is the whole process tree.
 pub struct Watchdog {
     peak_rss: Arc<AtomicU64>,
     over_limit: Arc<AtomicBool>,
@@ -22,6 +25,8 @@ impl Watchdog {
         let handle = std::thread::spawn(move || {
             let pid = Pid::from_u32(std::process::id());
             let mut system = System::new();
+            system.refresh_memory();
+            let initial_swap = system.used_swap();
             while !stop.load(Ordering::Relaxed) {
                 system.refresh_processes_specifics(
                     ProcessesToUpdate::Some(&[pid]),
@@ -34,6 +39,10 @@ impl Watchdog {
                     if rss > max_rss_bytes {
                         over.store(true, Ordering::Relaxed);
                     }
+                }
+                system.refresh_memory();
+                if system.used_swap().saturating_sub(initial_swap) > MAX_SWAP_GROWTH_BYTES {
+                    over.store(true, Ordering::Relaxed);
                 }
                 std::thread::sleep(interval);
             }

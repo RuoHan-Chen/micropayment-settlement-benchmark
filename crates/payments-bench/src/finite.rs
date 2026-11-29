@@ -19,7 +19,8 @@ const SAFETY_CHECK_INTERVAL: usize = 1_024;
 pub enum Termination {
     Completed,
     CorrectnessFailure,
-    RssLimit,
+    /// Resident memory or swap growth crossed its limit.
+    MemoryLimit,
     TimeLimit,
 }
 
@@ -165,7 +166,7 @@ fn measure(
         }
         if index % SAFETY_CHECK_INTERVAL == 0 {
             if watchdog.over_limit() {
-                measured.termination = Termination::RssLimit;
+                measured.termination = Termination::MemoryLimit;
                 break;
             }
             if start.elapsed() > max_run {
@@ -246,7 +247,7 @@ pub fn run_scenario(
             }
             let stopped = matches!(
                 measured.termination,
-                Termination::RssLimit | Termination::TimeLimit
+                Termination::MemoryLimit | Termination::TimeLimit
             );
             if round >= config.warmups || measured.termination != Termination::Completed {
                 let record = build_record(
@@ -421,13 +422,13 @@ mod tests {
     }
 
     #[test]
-    fn the_rss_limit_stops_the_scenario() {
+    fn the_memory_limit_stops_the_scenario() {
         let (config, input) = (config(), input());
         let watchdog = Watchdog::start(1, Duration::from_millis(1));
         std::thread::sleep(Duration::from_millis(100));
         let records = run_scenario(&config, &input, &Environment::capture(), &watchdog, |_| {});
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0].termination, Termination::RssLimit);
+        assert_eq!(records[0].termination, Termination::MemoryLimit);
     }
 
     #[test]

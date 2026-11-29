@@ -61,6 +61,22 @@ cargo run --release -p payments-core --bin replay -- scenarios/m0-uniform-10k.to
 cargo run --release -p payments-core --bin replay -- scenarios/m0-repeated-pairs-10k.toml --batch-size 100
 ```
 
+Bounded harness smoke run, also part of the gate:
+
+```sh
+cargo run --release -p payments-bench --bin finite -- bench/smoke.toml /tmp/payments-smoke
+```
+
+Finite-trace results and plots (`<machine>` is `linux-smoke` or `m4`; the plot script needs matplotlib):
+
+```sh
+cargo run --release -p payments-bench --bin finite -- bench/m1-core.toml results/<machine>/m1-core
+cargo run --release -p payments-bench --bin finite -- bench/m1-1m.toml results/<machine>/m1-1m
+python3 scripts/plot_finite.py results/<machine>/plots results/<machine>/m1-core results/<machine>/m1-1m
+```
+
+Run `m1-1m` only after `m1-core` completes with every record valid. Commit code before running so records carry a clean commit.
+
 `smoke` checks the reference ledger; `replay` checks every strategy against it. Both exit nonzero on a correctness failure.
 
 Commonware evidence command verified in Stage 00 (full, non-sparse checkout of Commonware at `40723078231ef912d06e98f88583467d8a845585`):
