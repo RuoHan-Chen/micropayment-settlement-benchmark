@@ -16,9 +16,11 @@
 //! deployment's admission policy and come from `payments_core`, so decisions match the reference
 //! ledger. The payer's authorization is its Bajillion state signature, not the trace signature.
 
+pub mod approval;
+
+use crate::approval::{admit_and_countersign, verify_request, Approved, Map, SenderState};
 use commonware_clearing::bajillion::{
-    Admission as Admitted, Amounts, Checkpoint, Close, Epoch, Flow, Matrix, Namespace, Queue,
-    Request, Row, State, Summary, Withdrawal,
+    Checkpoint, Close, Epoch, Flow, Matrix, Namespace, Queue, Row, Summary, Withdrawal,
 };
 use commonware_codec::EncodeSize;
 use commonware_cryptography::{
@@ -27,19 +29,13 @@ use commonware_cryptography::{
     Sha256, Signer,
 };
 use commonware_parallel::Sequential;
+use payments_client::{Client, SignedRequest, FIRST_EPOCH, NAMESPACE_BYTES, OPERATOR_SEED};
 use payments_core::ledger::{Decision, Reason};
 use payments_core::scenario::Scenario;
 use payments_core::strategy::{Admission, ApplyError, Artifact, Strategy};
 use payments_core::trace::Payment;
 use std::collections::{BTreeMap, HashMap};
 
-const NAMESPACE: &[u8] = b"_PAYMENTS_BENCH_BAJILLION";
-const OPERATOR_SEED: u64 = u64::MAX;
-const FIRST_EPOCH: Epoch = 1;
-
-type Map = Amounts<PublicKey, u64>;
-type SignedRequest = Request<PublicKey, Digest, u64>;
-type SenderState = State<PublicKey, Digest>;
 type SignedClose = Close<PublicKey, PublicKey, u64>;
 /// A signed close with each touched account's flow, as `Close::assemble` returns them.
 type Held = (SignedClose, Vec<(PublicKey, Flow<u64>)>);
@@ -119,54 +115,30 @@ impl BajillionPartial {
     ) -> Self {
         assert_eq!(payments.len(), decisions.len(), "one decision per payment");
         assert!(batch_size > 0, "batch size must be positive");
-        let count = scenario.accounts as usize;
-        let keys: Vec<PrivateKey> = (0..count as u64).map(PrivateKey::from_seed).collect();
-        let accounts: Vec<PublicKey> = keys.iter().map(Signer::public_key).collect();
+        let namespace = Namespace::new(NAMESPACE_BYTES);
+        let mut client = Client::new(scenario, namespace.clone());
+        let accounts = client.accounts().to_vec();
         let index = accounts
             .iter()
             .enumerate()
             .map(|(position, account)| (account.clone(), position as u32))
             .collect();
-        let namespace = Namespace::new(NAMESPACE);
         let empty_root = Map::empty().root::<Sha256>();
 
         let mut requests = Vec::with_capacity(payments.len());
-        let mut latest: HashMap<u32, (SenderState, Map)> = HashMap::new();
-        let mut previous: HashMap<u32, Digest> = HashMap::new();
-        let mut epoch = FIRST_EPOCH;
         let mut pending = 0;
         for (payment, decision) in payments.iter().zip(decisions) {
-            let payer = payment.payer as usize;
-            let payee = payment.payee as usize;
-            let states = (payer < count && payee < count)
-                .then(|| Map::new([(accounts[payee].clone(), payment.amount)]).ok())
-                .flatten()
-                .and_then(|batch| {
-                    SignedRequest::states::<Sha256>(
-                        epoch,
-                        accounts[payer].clone(),
-                        batch,
-                        latest
-                            .get(&payment.payer)
-                            .map(|(state, payments)| (state, payments)),
-                        previous.get(&payment.payer).unwrap_or(&empty_root),
-                    )
-                    .ok()
-                });
-            let Some(states) = states else {
+            let Some(prepared) = client.prepare(payment) else {
                 requests.push(None);
                 continue;
             };
-            requests.push(Some(states.sign(&keys[payer], &namespace)));
+            requests.push(Some(
+                client.record(prepared, *decision == Decision::Accepted),
+            ));
             if *decision == Decision::Accepted {
-                latest.insert(payment.payer, (states.current, states.payments));
                 pending += 1;
                 if pending == batch_size {
-                    previous = latest
-                        .drain()
-                        .map(|(payer, (state, _))| (payer, state.payments))
-                        .collect();
-                    epoch += 1;
+                    client.roll_epoch();
                     pending = 0;
                 }
             }
@@ -221,7 +193,7 @@ impl Strategy for BajillionPartial {
             None => true,
             Some(request) => {
                 counters.requests_verified += 1;
-                verified = request.verify::<Sha256>(namespace, epoch).ok();
+                verified = verify_request(request, namespace, epoch);
                 verified.is_some()
             }
         });
@@ -230,25 +202,26 @@ impl Strategy for BajillionPartial {
         }
         let latest = self.latest.get(&payment.payer);
         let admitted = verified.and_then(|verified| {
-            verified
-                .admit::<Sha256>(
-                    latest.map(|latest| (&latest.state, &latest.payments)),
-                    self.previous
-                        .get(&payment.payer)
-                        .unwrap_or(&self.empty_root),
-                )
-                .ok()
+            admit_and_countersign(
+                verified,
+                latest.map(|latest| (&latest.state, &latest.payments)),
+                self.previous
+                    .get(&payment.payer)
+                    .unwrap_or(&self.empty_root),
+                &self.operator,
+                &self.namespace,
+            )
         });
-        let Some(Admitted::New {
+        let Some(Approved {
             state,
             payments,
             signature,
+            acknowledgement,
         }) = admitted
         else {
             self.counters.faults += 1;
             return Decision::Rejected(Reason::Malformed);
         };
-        let acknowledgement = state.acknowledge(&self.operator, &self.namespace);
         self.counters.states_acknowledged += 1;
         self.latest.insert(
             payment.payer,

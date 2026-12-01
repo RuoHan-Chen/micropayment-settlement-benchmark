@@ -1,0 +1,13 @@
+[package]
+name = "payments-client"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+
+[dependencies]
+commonware-clearing = "=2026.11.0"
+commonware-cryptography = "=2026.11.0"
+payments-core = { path = "../payments-core" }
+
+[dev-dependencies]
+payments-commonware = { path = "../payments-commonware" }
