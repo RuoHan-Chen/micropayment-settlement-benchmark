@@ -6,6 +6,7 @@ use commonware_cryptography::{
     sha256::Digest,
     Sha256,
 };
+pub use payments_client::{FIRST_EPOCH, NAMESPACE_BYTES, OPERATOR_SEED};
 
 pub type Map = Amounts<PublicKey, u64>;
 pub type SenderState = State<PublicKey, Digest>;
@@ -24,6 +25,22 @@ pub fn verify_request<'a>(
     epoch: Epoch,
 ) -> Option<Verified<'a, PublicKey, Digest, u64>> {
     request.verify::<Sha256>(namespace, epoch).ok()
+}
+
+pub fn request_matches(
+    request: &SignedRequest,
+    payer: &PublicKey,
+    payee: &PublicKey,
+    amount: u64,
+) -> bool {
+    if &request.account != payer || request.batch.len() != 1 {
+        return false;
+    }
+    request
+        .batch
+        .iter()
+        .next()
+        .is_some_and(|(account, value)| account == payee && value == amount)
 }
 
 #[allow(clippy::type_complexity)]

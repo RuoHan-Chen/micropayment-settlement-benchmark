@@ -8,7 +8,7 @@ mod batch;
 mod individual;
 mod net;
 
-pub use admission::Admission;
+pub use admission::{Admission, AdmissionState, PreparedAdmission, PreparedLaneAdmission};
 pub use batch::OrderedBatch;
 pub use individual::Individual;
 pub use net::NetClearing;

@@ -2868,6 +2868,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "payments-engine"
+version = "0.1.0"
+dependencies = [
+ "commonware-clearing",
+ "commonware-cryptography",
+ "payments-client",
+ "payments-commonware",
+ "payments-core",
+]
+
+[[package]]
 name = "payments-gateway-model"
 version = "0.1.0"
 dependencies = [
