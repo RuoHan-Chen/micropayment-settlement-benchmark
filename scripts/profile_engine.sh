@@ -28,9 +28,10 @@ acknowledgement_fifo="$fifo_dir/ack"
 mkfifo "$control_fifo" "$acknowledgement_fifo"
 
 # One profile at a time: a second run must not snapshot settings another run has relaxed.
-exec 9>/tmp/payments-profile-engine.lock
+lock_file="$perf_data_dir/.profile-engine.lock"
+exec 9>"$lock_file"
 if ! flock -n 9; then
-    echo "another profile_engine.sh run holds /tmp/payments-profile-engine.lock" >&2
+    echo "another profile_engine.sh run holds $lock_file" >&2
     exit 2
 fi
 
