@@ -33,8 +33,11 @@ boundary, blocked settlement backpressure, a no-backpressure normal run,
 deferred and concurrent validators, invalid-close reporting, fault-driven
 invalidity, handoff-total mismatch detection, and all PR 4 lane tests.
 Shutdown without a final epoch marker settles and validates a final close for
-active terminal handoffs; its bytes match an explicit final marker. An idle
-terminal report creates no close.
+active terminal handoffs. `shutdown_with_closes()` returns any close not
+already retrieved by `take_close()`; `shutdown()` remains a report-only wrapper.
+The regression test byte-compares the returned terminal close with a second
+run using explicit `end_epoch(0)` and `take_close(0)`. An idle terminal report
+creates no close, and retrieving a close does not prevent deferred validation.
 
 ### Lane-count parity
 
@@ -63,14 +66,14 @@ handoff-total mismatch test reports `valid == false` with zero faults.
 
 ## Verification
 
-- `cargo test -p payments-engine`: 18 passed after the shutdown follow-up.
-- `cargo test -p payments-commonware`: 7 unit and 3 API-probe integration
-  tests passed, including the unchanged `old_adapter_decisions_unchanged`
-  golden guard.
+- `cargo test -p payments-engine -p payments-commonware`: 20 engine tests,
+  8 commonware unit tests, and 3 API-probe integration tests passed. This
+  includes the terminal-close and transactional-admission regressions plus
+  the unchanged `old_adapter_decisions_unchanged` golden guard.
 - `cargo fmt --all --check`: passed.
 - `cargo clippy --workspace --all-targets -- -D warnings`: passed.
-- `cargo test --workspace`: 81 tests passed, 0 failed before the shutdown
-  follow-up; the saturation test passed on this run.
+- `cargo test --workspace`: 81 tests passed, 0 failed on the prior PR 5
+  state; the saturation test passed on that run.
 - The required release smoke commands for `smoke.toml` and
   `m0-uniform-10k.toml` passed with conservation, manifest/replay agreement,
   and unchanged balances on duplicate replay all true.
@@ -81,8 +84,7 @@ handoff-total mismatch test reports `valid == false` with zero faults.
 - `bench/m3-smoke.toml` wrote 8 records to `/home/ubuntu/pr5-m3-smoke`; all
   were valid, including both `bajillion-partial` answer-key records.
 - `git diff --check`: passed.
-- Follow-up checks: `cargo fmt --all --check` and
-  `cargo clippy -p payments-engine --all-targets -- -D warnings` passed.
+- Follow-up `git diff --check`: passed.
 
 The first engine test run exposed an 8-event backpressure result in the
 normal-run test: settlement only queued credits after receiving a lane pickup

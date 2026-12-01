@@ -8,11 +8,11 @@ use payments_core::{
     ledger::{Decision, Reason},
     scenario::{Scenario, SpendRule},
     spend::BalanceBook,
-    strategy::AdmissionState,
+    strategy::{AdmissionState, PreparedLaneAdmission},
     trace::Payment,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     marker::PhantomData,
     sync::{
@@ -55,12 +55,14 @@ pub trait Authorizer: Send + Sync + 'static {
     type SenderState: Default + Send + 'static;
     type Handoff: Send + 'static;
 
+    #[allow(clippy::type_complexity)]
     fn authorize(
         &self,
         request: &Self::Request,
+        payment: &Payment,
         epoch: u64,
         sender: &mut Self::SenderState,
-        admit: &mut dyn FnMut(&mut dyn FnMut() -> bool) -> Decision,
+        admit: &mut dyn FnMut(&mut dyn FnMut() -> Result<(), Reason>) -> Decision,
     ) -> Decision;
 
     fn verification_count(&self, _request: &Self::Request, callback_calls: u64) -> u64 {
@@ -302,6 +304,7 @@ pub struct Engine<A: Authorizer, S: Settler<A::Handoff>, V> {
     validator: Arc<V>,
     validator_mode: ValidatorMode,
     close_store: Arc<Mutex<BTreeMap<u64, S::Close>>>,
+    taken_closes: Arc<Mutex<BTreeSet<u64>>>,
     metrics: Arc<EngineMetrics>,
     scenario: Scenario,
     lanes: usize,
@@ -351,6 +354,7 @@ where
         let validator = Arc::new(validator);
         let metrics = Arc::new(EngineMetrics::new());
         let close_store = Arc::new(Mutex::new(BTreeMap::new()));
+        let taken_closes = Arc::new(Mutex::new(BTreeSet::new()));
         let (validator_sender, validator_joins) = match config.validator {
             ValidatorMode::Deferred => (None, Vec::new()),
             ValidatorMode::Concurrent { threads } => {
@@ -462,6 +466,7 @@ where
             validator,
             validator_mode: config.validator,
             close_store,
+            taken_closes,
             metrics,
             scenario: config.scenario,
             lanes: config.lanes,
@@ -482,7 +487,11 @@ where
     }
 
     pub fn take_close(&self, epoch: u64) -> Option<S::Close> {
-        self.close_store.lock().ok()?.get(&epoch).cloned()
+        let close = self.close_store.lock().ok()?.get(&epoch)?.clone();
+        if !self.taken_closes.lock().ok()?.insert(epoch) {
+            return None;
+        }
+        Some(close)
     }
 
     pub fn end_epoch(&self, epoch: u64) -> Result<(), EngineError> {
@@ -507,6 +516,12 @@ where
     }
 
     pub fn shutdown(self) -> Result<EngineReport, EngineError> {
+        self.shutdown_with_closes().map(|(report, _)| report)
+    }
+
+    pub fn shutdown_with_closes(
+        self,
+    ) -> Result<(EngineReport, BTreeMap<u64, S::Close>), EngineError> {
         let Self {
             senders,
             joins,
@@ -515,6 +530,7 @@ where
             validator,
             validator_mode,
             close_store,
+            taken_closes,
             metrics,
             scenario,
             ..
@@ -622,20 +638,35 @@ where
                 .collect::<Result<Vec<_>, _>>()?
         };
 
-        Ok(EngineReport {
-            balances,
-            verified,
-            acknowledged,
-            faults,
-            closes: metrics.closes.load(Ordering::Relaxed),
-            closes_valid: metrics.closes_valid.load(Ordering::Relaxed),
-            closes_invalid: metrics.closes_invalid.load(Ordering::Relaxed),
-            backpressure_events,
-            max_validator_backlog: metrics.max_validator_backlog.load(Ordering::Relaxed),
-            valid: faults == 0
-                && metrics.closes_invalid.load(Ordering::Relaxed) == 0
-                && metrics.credits_valid.load(Ordering::Relaxed),
-        })
+        let taken_closes = taken_closes
+            .lock()
+            .map_err(|_| EngineError::InvalidSettlement)?
+            .clone();
+        let closes = close_store
+            .lock()
+            .map_err(|_| EngineError::InvalidSettlement)?
+            .iter()
+            .filter(|(epoch, _)| !taken_closes.contains(*epoch))
+            .map(|(&epoch, close)| (epoch, close.clone()))
+            .collect();
+
+        Ok((
+            EngineReport {
+                balances,
+                verified,
+                acknowledged,
+                faults,
+                closes: metrics.closes.load(Ordering::Relaxed),
+                closes_valid: metrics.closes_valid.load(Ordering::Relaxed),
+                closes_invalid: metrics.closes_invalid.load(Ordering::Relaxed),
+                backpressure_events,
+                max_validator_backlog: metrics.max_validator_backlog.load(Ordering::Relaxed),
+                valid: faults == 0
+                    && metrics.closes_invalid.load(Ordering::Relaxed) == 0
+                    && metrics.credits_valid.load(Ordering::Relaxed),
+            },
+            closes,
+        ))
     }
 }
 
@@ -680,27 +711,40 @@ fn lane_loop<A: Authorizer>(
                 } else {
                     &mut invalid_sender
                 };
-                let mut admission_decision = None;
+                let mut prepared_admission: Option<PreparedLaneAdmission> = None;
                 let mut checks = 0_u64;
-                let mut admit = |signature_check: &mut dyn FnMut() -> bool| {
-                    let mut checked = || {
-                        checks += 1;
-                        signature_check()
+                let decision = {
+                    let mut admit = |authorization_check: &mut dyn FnMut()
+                        -> Result<(), Reason>| {
+                        let mut checked = || {
+                            checks += 1;
+                            authorization_check()
+                        };
+                        match admission.prepare_with_balance_book(
+                            &payment,
+                            &mut checked,
+                            &mut balances,
+                            (scenario.spend_rule == SpendRule::DeferredTwoEpochs).then_some(epoch),
+                            payment.payee as usize % lanes == lane,
+                        ) {
+                            Ok(prepared) => {
+                                prepared_admission = Some(prepared);
+                                Decision::Accepted
+                            }
+                            Err(decision) => decision,
+                        }
                     };
-                    let decision = admission.admit_with_balance_book(
-                        &payment,
-                        &mut checked,
-                        &mut balances,
-                        (scenario.spend_rule == SpendRule::DeferredTwoEpochs).then_some(epoch),
-                        payment.payee as usize % lanes == lane,
-                    );
-                    admission_decision = Some(decision);
-                    decision
+                    authorizer.authorize(&request, &payment, epoch, sender, &mut admit)
                 };
-                let decision = authorizer.authorize(&request, epoch, sender, &mut admit);
                 verified += authorizer.verification_count(&request, checks);
 
-                if admission_decision == Some(Decision::Accepted) {
+                if decision == Decision::Accepted {
+                    let Some(prepared) = prepared_admission.take() else {
+                        faults += 1;
+                        sink.record(payment.id, Decision::Rejected(Reason::Malformed));
+                        continue;
+                    };
+                    admission.commit_prepared_with_balance_book(prepared, &mut balances);
                     let payer = payment.payer as usize;
                     let debit = debits.entry(payer).or_default();
                     *debit = debit
@@ -715,10 +759,7 @@ fn lane_loop<A: Authorizer>(
                         account: payment.payee as usize,
                         amount: payment.amount,
                     });
-                }
-                if admission_decision == Some(Decision::Accepted)
-                    && decision == Decision::Rejected(Reason::Malformed)
-                {
+                } else if prepared_admission.take().is_some() {
                     faults += 1;
                 }
                 if decision == Decision::Accepted {

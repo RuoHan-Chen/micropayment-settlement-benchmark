@@ -11,6 +11,7 @@ use std::collections::HashSet;
 pub enum Reason {
     Duplicate,
     InvalidSignature,
+    RequestMismatch,
     OutOfOrder,
     InsufficientFunds,
     Malformed,

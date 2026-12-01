@@ -20,6 +20,22 @@ pub struct AdmissionState {
     seen_ids: HashSet<u64>,
 }
 
+struct Prepared<T> {
+    payer: usize,
+    next_seq: u64,
+    transfer: T,
+}
+
+pub struct PreparedAdmission {
+    prepared: Prepared<(usize, usize, u64, u64)>,
+}
+
+pub struct PreparedLaneAdmission {
+    prepared: Prepared<crate::spend::Transfer>,
+    epoch: Option<u64>,
+    payee_is_local: bool,
+}
+
 trait TransferBook {
     type Transfer;
 
@@ -150,11 +166,40 @@ impl Admission {
     /// Like the strategies' admission, but the caller supplies the payer-authorization check.
     /// `authorized` runs at the position of the signature check and only for in-range accounts.
     pub fn admit_with(&mut self, payment: &Payment, authorized: impl FnOnce() -> bool) -> Decision {
+        let prepared = match self.prepare_with(payment, || {
+            if authorized() {
+                Ok(())
+            } else {
+                Err(Reason::InvalidSignature)
+            }
+        }) {
+            Ok(prepared) => prepared,
+            Err(decision) => return decision,
+        };
+        self.commit_prepared(prepared);
+        Decision::Accepted
+    }
+
+    pub fn prepare_with(
+        &mut self,
+        payment: &Payment,
+        authorized: impl FnOnce() -> Result<(), Reason>,
+    ) -> Result<PreparedAdmission, Decision> {
+        let balances = InlineBalances {
+            balances: &mut self.balances,
+        };
+        let prepared = self
+            .state
+            .prepare_with_transfer_book(payment, authorized, &balances)?;
+        Ok(PreparedAdmission { prepared })
+    }
+
+    pub fn commit_prepared(&mut self, prepared: PreparedAdmission) {
         let mut balances = InlineBalances {
             balances: &mut self.balances,
         };
         self.state
-            .admit_with_transfer_book(payment, authorized, &mut balances)
+            .commit_prepared_transfer(prepared.prepared, &mut balances);
     }
 
     /// Balances after every admitted payment.
@@ -187,50 +232,112 @@ impl AdmissionState {
         epoch: Option<u64>,
         payee_is_local: bool,
     ) -> Decision {
+        let prepared = match self.prepare_with_balance_book(
+            payment,
+            || {
+                if authorized() {
+                    Ok(())
+                } else {
+                    Err(Reason::InvalidSignature)
+                }
+            },
+            balances,
+            epoch,
+            payee_is_local,
+        ) {
+            Ok(prepared) => prepared,
+            Err(decision) => return decision,
+        };
+        self.commit_prepared_with_balance_book(prepared, balances);
+        Decision::Accepted
+    }
+
+    pub fn prepare_with_balance_book(
+        &mut self,
+        payment: &Payment,
+        authorized: impl FnOnce() -> Result<(), Reason>,
+        balances: &mut BalanceBook,
+        epoch: Option<u64>,
+        payee_is_local: bool,
+    ) -> Result<PreparedLaneAdmission, Decision> {
+        let book = BookBalances {
+            balances,
+            epoch,
+            payee_is_local,
+        };
+        let prepared = self.prepare_with_transfer_book(payment, authorized, &book)?;
+        Ok(PreparedLaneAdmission {
+            prepared,
+            epoch,
+            payee_is_local,
+        })
+    }
+
+    pub fn commit_prepared_with_balance_book(
+        &mut self,
+        prepared: PreparedLaneAdmission,
+        balances: &mut BalanceBook,
+    ) {
+        let PreparedLaneAdmission {
+            prepared,
+            epoch,
+            payee_is_local,
+        } = prepared;
         let mut book = BookBalances {
             balances,
             epoch,
             payee_is_local,
         };
-        self.admit_with_transfer_book(payment, authorized, &mut book)
+        self.commit_prepared_transfer(prepared, &mut book);
     }
 
-    fn admit_with_transfer_book<B: TransferBook>(
+    fn prepare_with_transfer_book<B: TransferBook>(
         &mut self,
         payment: &Payment,
-        authorized: impl FnOnce() -> bool,
-        balances: &mut B,
-    ) -> Decision {
+        authorized: impl FnOnce() -> Result<(), Reason>,
+        balances: &B,
+    ) -> Result<Prepared<B::Transfer>, Decision> {
         if !self.seen_ids.insert(payment.id) {
-            return Decision::Rejected(Reason::Duplicate);
+            return Err(Decision::Rejected(Reason::Duplicate));
         }
         let payer = payment.payer as usize;
         let payee = payment.payee as usize;
         if payer >= self.accounts || payee >= self.accounts {
-            return Decision::Rejected(Reason::Malformed);
+            return Err(Decision::Rejected(Reason::Malformed));
         }
-        if !authorized() {
-            return Decision::Rejected(Reason::InvalidSignature);
+        if let Err(reason) = authorized() {
+            return Err(Decision::Rejected(reason));
         }
         if payer == payee || payment.amount == 0 {
-            return Decision::Rejected(Reason::Malformed);
+            return Err(Decision::Rejected(Reason::Malformed));
         }
         if payment.seq != self.next_seq[payer] {
-            return Decision::Rejected(Reason::OutOfOrder);
+            return Err(Decision::Rejected(Reason::OutOfOrder));
         }
         let transfer = match balances.prepare(payer, payee, payment.amount) {
             Ok(transfer) => transfer,
             Err(TransferError::InsufficientFunds) => {
-                return Decision::Rejected(Reason::InsufficientFunds)
+                return Err(Decision::Rejected(Reason::InsufficientFunds))
             }
-            Err(TransferError::PayeeOverflow) => return Decision::Rejected(Reason::Malformed),
+            Err(TransferError::PayeeOverflow) => return Err(Decision::Rejected(Reason::Malformed)),
         };
         let Some(next_seq) = self.next_seq[payer].checked_add(1) else {
-            return Decision::Rejected(Reason::Malformed);
+            return Err(Decision::Rejected(Reason::Malformed));
         };
-        balances.commit(transfer);
-        self.next_seq[payer] = next_seq;
-        Decision::Accepted
+        Ok(Prepared {
+            payer,
+            next_seq,
+            transfer,
+        })
+    }
+
+    fn commit_prepared_transfer<B: TransferBook>(
+        &mut self,
+        prepared: Prepared<B::Transfer>,
+        balances: &mut B,
+    ) {
+        balances.commit(prepared.transfer);
+        self.next_seq[prepared.payer] = prepared.next_seq;
     }
 
     fn reset(&mut self) {

@@ -131,11 +131,10 @@ Verification on the shared Linux cloud VM (Intel Xeon, 8 logical CPUs,
 31.3 GiB RAM), `rustc 1.95.0 (59807616e 2026-04-14)`:
 
 ```sh
-cargo test -p payments-engine  # 18 passed after shutdown follow-up
-cargo test -p payments-commonware  # 7 unit + 3 integration passed; PR 3 golden guard unchanged
+cargo test -p payments-engine -p payments-commonware  # 20 engine; 8 commonware unit + 3 integration passed
 cargo fmt --all --check  # passed
 cargo clippy --workspace --all-targets -- -D warnings  # passed
-cargo test --workspace  # 81 passed, 0 failed before shutdown follow-up; saturation passed
+cargo test --workspace  # 81 passed, 0 failed on prior PR5 state; saturation passed
 cargo run --release -p payments-core --bin smoke -- scenarios/smoke.toml  # passed; all invariants true
 cargo run --release -p payments-core --bin smoke -- scenarios/m0-uniform-10k.toml  # passed; all invariants true
 cargo run --release -p payments-core --bin replay -- scenarios/m0-uniform-10k.toml --batch-size 100  # all 3 strategies matched
@@ -145,11 +144,16 @@ cargo run --release -p payments-bench --bin finite -- bench/m3-smoke.toml /home/
 git diff --check  # passed
 ```
 
-The PR 5 shutdown follow-up added a terminal close when accepted sender
-handoffs remain after the last explicit epoch marker. Its close bytes match
-the same trace run with `end_epoch(0)`; an idle terminal report creates no
-close. Follow-up checks: `cargo fmt --all --check`, `cargo clippy -p
-payments-engine --all-targets -- -D warnings`, and `git diff --check` passed.
+The PR 5 shutdown follow-up added `shutdown_with_closes()` to return closes not
+already retrieved by `take_close()`, while preserving `shutdown()` as a
+report-only wrapper. Active terminal handoffs produce a close byte-identical
+to an explicit `end_epoch(0)` plus `take_close(0)` run; an idle terminal
+report creates no close. The regression also asserts that prior retrieval does
+not prevent deferred validation. Follow-up verification on the shared Linux
+cloud VM: `cargo test -p payments-engine -p payments-commonware` passed (20
+engine tests, 8 commonware unit tests, 3 integration tests); `cargo fmt --all
+--check`, `cargo clippy --workspace --all-targets -- -D warnings`, and
+`git diff --check` passed.
 
 The finite smoke output was directed to persistent, PR-specific directories:
 the prescribed `/tmp/payments-smoke` directory already existed, so it was not
@@ -182,6 +186,18 @@ one lane. Evidence: `docs/evidence/operator/pr4-lanes.md`.
   are rejected as malformed without indexing account state.
 - The PR 4 gate covered lane counts 1, 2, 4, 6, and 8 on uniform,
   repeated-pairs, hot-recipient, and tight-balance scenarios.
+
+PR #25 reviewer follow-up: the engine and legacy adapter bind signed request
+fields to the submitted payer/payee/amount before sequence or balance checks.
+Commonware `Amounts` supports the required exact-one-entry check through
+`len()` and `iter()`. The implementation uses the `Client` public account-key
+list; no new external dependency was needed. Both paths now prepare admission
+before countersigning and commit balances/sequence only on success; a
+post-prepare authorizer rejection leaves them unchanged and counts as a fault.
+Verification: `cargo test -p payments-engine -p payments-commonware` passed
+(10 engine unit, 8 commonware unit, 3 commonware integration tests);
+`cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D
+warnings` passed.
 
 ## Previous Increment (operator Phase 1, PR 3)
 

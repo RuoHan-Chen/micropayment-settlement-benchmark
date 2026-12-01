@@ -46,6 +46,72 @@ fn scenario(workload: Workload, payments: u64) -> Scenario {
     scenario
 }
 
+fn bajillion_authorizer(scenario: &Scenario) -> BajillionAuthorizer {
+    let client = Client::new(scenario, Namespace::new(NAMESPACE_BYTES));
+    BajillionAuthorizer::new(client.accounts().to_vec())
+}
+
+struct RejectFirstAuthorizer;
+
+#[derive(Default)]
+struct RejectFirstState {
+    rejected_once: bool,
+    accepted_total: u128,
+}
+
+impl Authorizer for RejectFirstAuthorizer {
+    type Request = ();
+    type SenderState = RejectFirstState;
+    type Handoff = u128;
+
+    fn authorize(
+        &self,
+        _request: &Self::Request,
+        payment: &payments_core::Payment,
+        _epoch: u64,
+        sender: &mut Self::SenderState,
+        admit: &mut dyn FnMut(&mut dyn FnMut() -> Result<(), Reason>) -> Decision,
+    ) -> Decision {
+        let mut authorize = || Ok(());
+        let decision = admit(&mut authorize);
+        if decision == Decision::Accepted && !sender.rejected_once {
+            sender.rejected_once = true;
+            Decision::Rejected(Reason::Malformed)
+        } else {
+            if decision == Decision::Accepted {
+                sender.accepted_total += u128::from(payment.amount);
+            }
+            decision
+        }
+    }
+
+    fn handoff(&self, _account: u32, sender: &Self::SenderState) -> Option<Self::Handoff> {
+        (sender.accepted_total != 0).then_some(sender.accepted_total)
+    }
+
+    fn handoff_credit_total(&self, handoff: &Self::Handoff) -> u128 {
+        *handoff
+    }
+
+    fn roll_epoch(&self, _sender: &mut Self::SenderState) {}
+}
+
+struct UnitSettler;
+
+impl Settler<u128> for UnitSettler {
+    type Close = ();
+
+    fn settle(&mut self, _epoch: u64, _handoffs: Vec<(u32, u128)>) -> Self::Close {}
+}
+
+struct UnitValidator;
+
+impl CloseValidator<()> for UnitValidator {
+    fn validate(&self, _close: &()) -> bool {
+        true
+    }
+}
+
 fn reference(
     scenario: &Scenario,
 ) -> (
@@ -178,7 +244,7 @@ fn run_deferred_mode(
             on_thread_start: None,
             validator: validator_mode,
         },
-        BajillionAuthorizer::new(),
+        bajillion_authorizer(scenario),
         sinks,
         BajillionSettler::new(),
         BajillionValidator::new(),
@@ -413,7 +479,7 @@ fn one_lane_immediate_equals_old_adapter() {
                 on_thread_start: None,
                 validator: ValidatorMode::Deferred,
             },
-            BajillionAuthorizer::new(),
+            bajillion_authorizer(&scenario),
             outcome_sinks,
             BajillionSettler::new(),
             BajillionValidator::new(),
@@ -478,11 +544,11 @@ fn immediate_with_many_lanes_is_rejected() {
         EngineConfig {
             lanes: 2,
             queue_capacity: 1,
-            scenario,
+            scenario: scenario.clone(),
             on_thread_start: None,
             validator: ValidatorMode::Deferred,
         },
-        BajillionAuthorizer::new(),
+        bajillion_authorizer(&scenario),
         sinks,
         BajillionSettler::new(),
         BajillionValidator::new(),
@@ -504,7 +570,7 @@ fn out_of_range_account_is_rejected_without_panic() {
             on_thread_start: None,
             validator: ValidatorMode::Deferred,
         },
-        BajillionAuthorizer::new(),
+        bajillion_authorizer(&scenario),
         outcome_sinks,
         BajillionSettler::new(),
         BajillionValidator::new(),
@@ -523,6 +589,60 @@ fn out_of_range_account_is_rejected_without_panic() {
 }
 
 #[test]
+fn signed_request_must_match_payment_fields() {
+    let mut scenario = Scenario::new(0x1a2b, 1);
+    scenario.accounts = 4;
+    let payment = TraceGenerator::new(&scenario).next().unwrap();
+    let mut client = Client::new(&scenario, Namespace::new(NAMESPACE_BYTES));
+    let prepared = client.prepare(&payment).unwrap();
+    let request = client.record(prepared, true);
+    let accounts = client.accounts().to_vec();
+
+    let mut wrong_amount = payment.clone();
+    wrong_amount.amount += 1;
+    let mut wrong_payee = payment.clone();
+    wrong_payee.payee = (payment.payee + 1) % scenario.accounts;
+    if wrong_payee.payee == wrong_payee.payer {
+        wrong_payee.payee = (wrong_payee.payee + 1) % scenario.accounts;
+    }
+    let mut wrong_payer = payment.clone();
+    wrong_payer.payer = (payment.payer + 1) % scenario.accounts;
+    if wrong_payer.payer == wrong_payer.payee {
+        wrong_payer.payer = (wrong_payer.payer + 1) % scenario.accounts;
+    }
+
+    for payment in [wrong_amount, wrong_payee, wrong_payer] {
+        let (outcome_sinks, records) = sinks(1);
+        let engine = Engine::new(
+            EngineConfig {
+                lanes: 1,
+                queue_capacity: 8,
+                scenario: scenario.clone(),
+                on_thread_start: None,
+                validator: ValidatorMode::Deferred,
+            },
+            BajillionAuthorizer::new(accounts.clone()),
+            outcome_sinks,
+            BajillionSettler::new(),
+            BajillionValidator::new(),
+        )
+        .unwrap();
+        engine
+            .submit(payment.clone(), Some(request.clone()))
+            .unwrap();
+        let report = engine.shutdown().unwrap();
+        assert_eq!(
+            records.lock().unwrap().as_slice(),
+            &[(payment.id, Decision::Rejected(Reason::RequestMismatch))]
+        );
+        assert_eq!(
+            report.balances,
+            vec![scenario.initial_balance; scenario.accounts as usize]
+        );
+    }
+}
+
+#[test]
 fn missing_request_matches_bajillion_adapter_fault_accounting() {
     let scenario = Scenario::new(9, 1);
     let payment = TraceGenerator::new(&scenario).next().unwrap();
@@ -535,7 +655,7 @@ fn missing_request_matches_bajillion_adapter_fault_accounting() {
             on_thread_start: None,
             validator: ValidatorMode::Deferred,
         },
-        BajillionAuthorizer::new(),
+        bajillion_authorizer(&scenario),
         outcome_sinks,
         BajillionSettler::new(),
         BajillionValidator::new(),
@@ -552,52 +672,49 @@ fn missing_request_matches_bajillion_adapter_fault_accounting() {
     assert_eq!(report.faults, 1);
     assert!(!report.valid);
     assert_eq!(
-        report.balances[payment.payer as usize],
-        scenario.initial_balance - payment.amount
-    );
-    assert_eq!(
-        report.balances[payment.payee as usize],
-        scenario.initial_balance + payment.amount
+        report.balances,
+        vec![scenario.initial_balance; scenario.accounts as usize]
     );
 }
 
-struct FaultingAuthorizer(BajillionAuthorizer);
+#[test]
+fn authorizer_rejection_does_not_commit_balance_or_sequence() {
+    let scenario = Scenario::new(0xdead, 2);
+    let first = TraceGenerator::new(&scenario).next().unwrap();
+    let mut second = first.clone();
+    second.id += 1;
+    let (outcome_sinks, records) = sinks(1);
+    let engine = Engine::new(
+        EngineConfig {
+            lanes: 1,
+            queue_capacity: 8,
+            scenario: scenario.clone(),
+            on_thread_start: None,
+            validator: ValidatorMode::Deferred,
+        },
+        RejectFirstAuthorizer,
+        outcome_sinks,
+        UnitSettler,
+        UnitValidator,
+    )
+    .unwrap();
+    engine.submit(first.clone(), ()).unwrap();
+    engine.submit(second.clone(), ()).unwrap();
+    let report = engine.shutdown().unwrap();
 
-impl Authorizer for FaultingAuthorizer {
-    type Request = Option<SignedRequest>;
-    type SenderState = <BajillionAuthorizer as Authorizer>::SenderState;
-    type Handoff = Row<PublicKey, u64>;
-
-    fn authorize(
-        &self,
-        request: &Self::Request,
-        epoch: u64,
-        sender: &mut Self::SenderState,
-        admit: &mut dyn FnMut(&mut dyn FnMut() -> bool) -> Decision,
-    ) -> Decision {
-        let decision = self.0.authorize(request, epoch, sender, admit);
-        if decision == Decision::Accepted {
-            Decision::Rejected(Reason::Malformed)
-        } else {
-            decision
-        }
-    }
-
-    fn handoff(&self, account: u32, sender: &Self::SenderState) -> Option<Self::Handoff> {
-        self.0.handoff(account, sender)
-    }
-
-    fn handoff_credit_total(&self, handoff: &Self::Handoff) -> u128 {
-        self.0.handoff_credit_total(handoff)
-    }
-
-    fn roll_epoch(&self, sender: &mut Self::SenderState) {
-        self.0.roll_epoch(sender);
-    }
-
-    fn verification_count(&self, request: &Self::Request, callback_calls: u64) -> u64 {
-        self.0.verification_count(request, callback_calls)
-    }
+    assert_eq!(
+        records.lock().unwrap().as_slice(),
+        &[
+            (first.id, Decision::Rejected(Reason::Malformed)),
+            (second.id, Decision::Accepted),
+        ]
+    );
+    let mut expected = vec![scenario.initial_balance; scenario.accounts as usize];
+    expected[first.payer as usize] -= first.amount;
+    expected[first.payee as usize] += first.amount;
+    assert_eq!(report.balances, expected);
+    assert_eq!(report.faults, 1);
+    assert!(!report.valid);
 }
 
 #[test]
@@ -605,8 +722,7 @@ fn fault_marks_run_invalid_even_when_close_is_valid() {
     let mut scenario = Scenario::new(23, 1);
     scenario.spend_rule = SpendRule::DeferredTwoEpochs;
     scenario.epoch_length = Some(1);
-    let (payments, decisions, balances, _) = reference(&scenario);
-    let requests = requests_for_trace(&scenario, &payments, &decisions, None);
+    let payment = TraceGenerator::new(&scenario).next().unwrap();
     let (sinks, records) = sinks(1);
     let engine = Engine::new(
         EngineConfig {
@@ -616,23 +732,25 @@ fn fault_marks_run_invalid_even_when_close_is_valid() {
             on_thread_start: None,
             validator: ValidatorMode::Deferred,
         },
-        FaultingAuthorizer(BajillionAuthorizer::new()),
+        RejectFirstAuthorizer,
         sinks,
-        BajillionSettler::new(),
-        BajillionValidator::new(),
+        UnitSettler,
+        UnitValidator,
     )
     .unwrap();
-    engine
-        .submit(payments[0].clone(), requests[0].clone())
-        .unwrap();
+    engine.submit(payment.clone(), ()).unwrap();
     engine.end_epoch(0).unwrap();
     let report = engine.shutdown().unwrap();
     assert_eq!(
         records.lock().unwrap()[0].1,
         Decision::Rejected(Reason::Malformed)
     );
-    assert_eq!(report.balances, balances);
+    assert_eq!(
+        report.balances,
+        vec![scenario.initial_balance; scenario.accounts as usize]
+    );
     assert_eq!(report.faults, 1);
+    assert_eq!(report.closes, 1);
     assert_eq!(report.closes_valid, report.closes);
     assert_eq!(report.closes_invalid, 0);
     assert!(!report.valid);
@@ -648,11 +766,12 @@ impl Authorizer for MisreportingAuthorizer {
     fn authorize(
         &self,
         request: &Self::Request,
+        payment: &payments_core::Payment,
         epoch: u64,
         sender: &mut Self::SenderState,
-        admit: &mut dyn FnMut(&mut dyn FnMut() -> bool) -> Decision,
+        admit: &mut dyn FnMut(&mut dyn FnMut() -> Result<(), Reason>) -> Decision,
     ) -> Decision {
-        self.0.authorize(request, epoch, sender, admit)
+        self.0.authorize(request, payment, epoch, sender, admit)
     }
 
     fn handoff(&self, account: u32, sender: &Self::SenderState) -> Option<Self::Handoff> {
@@ -688,7 +807,7 @@ fn credit_handoff_mismatch_marks_run_invalid() {
             on_thread_start: None,
             validator: ValidatorMode::Deferred,
         },
-        MisreportingAuthorizer(BajillionAuthorizer::new()),
+        MisreportingAuthorizer(bajillion_authorizer(&scenario)),
         sinks,
         BajillionSettler::new(),
         BajillionValidator::new(),
@@ -715,11 +834,11 @@ fn oversupplied_scenario_is_rejected() {
         EngineConfig {
             lanes: 1,
             queue_capacity: 1,
-            scenario,
+            scenario: scenario.clone(),
             on_thread_start: None,
             validator: ValidatorMode::Deferred,
         },
-        BajillionAuthorizer::new(),
+        bajillion_authorizer(&scenario),
         outcome_sinks,
         BajillionSettler::new(),
         BajillionValidator::new(),
@@ -773,7 +892,7 @@ fn settlement_behind_lane_waits_and_counts() {
             on_thread_start: None,
             validator: ValidatorMode::Deferred,
         },
-        BajillionAuthorizer::new(),
+        bajillion_authorizer(&scenario),
         sinks,
         BlockingSettler {
             inner: BajillionSettler::new(),
@@ -901,7 +1020,7 @@ fn invalid_close_marks_run_invalid() {
             on_thread_start: None,
             validator: ValidatorMode::Deferred,
         },
-        BajillionAuthorizer::new(),
+        bajillion_authorizer(&scenario),
         sinks,
         CorruptingSettler(BajillionSettler::new()),
         BajillionValidator::new(),
@@ -920,55 +1039,57 @@ fn invalid_close_marks_run_invalid() {
     assert!(!report.valid);
 }
 
-struct CapturingSettler {
-    inner: BajillionSettler,
-    closes: mpsc::Sender<Vec<u8>>,
-}
-
-impl Settler<Row<PublicKey, u64>> for CapturingSettler {
-    type Close = BajillionClose;
-
-    fn settle(&mut self, epoch: u64, handoffs: Vec<(u32, Row<PublicKey, u64>)>) -> Self::Close {
-        let close = self.inner.settle(epoch, handoffs);
-        self.closes
-            .send(close.signed_close.encode().to_vec())
-            .unwrap();
-        close
-    }
-}
-
-fn run_open_epoch(explicit_end_epoch: bool, payment_count: usize) -> (EngineReport, Vec<Vec<u8>>) {
+fn run_open_epoch(
+    explicit_end_epoch: bool,
+    payment_count: usize,
+) -> (EngineReport, BTreeMap<u64, Vec<u8>>) {
     let scenario = scenario(Workload::Uniform, 4);
     let (payments, decisions, _, _) = reference(&scenario);
     assert!(decisions[..payment_count].contains(&Decision::Accepted) || payment_count == 0);
     let requests = requests_for_trace(&scenario, &payments, &decisions, None);
     let (sinks, _) = sinks(1);
-    let (close_sender, close_receiver) = mpsc::channel();
     let engine = Engine::new(
         EngineConfig {
             lanes: 1,
             queue_capacity: 16,
-            scenario,
+            scenario: scenario.clone(),
             on_thread_start: None,
             validator: ValidatorMode::Deferred,
         },
-        BajillionAuthorizer::new(),
+        bajillion_authorizer(&scenario),
         sinks,
-        CapturingSettler {
-            inner: BajillionSettler::new(),
-            closes: close_sender,
-        },
+        BajillionSettler::new(),
         BajillionValidator::new(),
     )
     .unwrap();
     for (payment, request) in payments.iter().zip(requests).take(payment_count) {
         engine.submit(payment.clone(), request).unwrap();
     }
-    if explicit_end_epoch {
+    let taken_close = if explicit_end_epoch {
         engine.end_epoch(0).unwrap();
-    }
-    let report = engine.shutdown().unwrap();
-    (report, close_receiver.into_iter().collect())
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(close) = engine.take_close(0) {
+                break Some(close);
+            }
+            assert!(Instant::now() < deadline, "explicit epoch close timed out");
+            thread::yield_now();
+        }
+    } else {
+        None
+    };
+    let (report, unclaimed) = engine.shutdown_with_closes().unwrap();
+    let closes = match taken_close {
+        Some(close) => {
+            assert!(unclaimed.is_empty());
+            BTreeMap::from([(0, close.signed_close.encode().to_vec())])
+        }
+        None => unclaimed
+            .into_iter()
+            .map(|(epoch, close)| (epoch, close.signed_close.encode().to_vec()))
+            .collect(),
+    };
+    (report, closes)
 }
 
 #[test]
@@ -979,7 +1100,7 @@ fn shutdown_without_final_end_epoch_closes_open_epoch() {
     assert_eq!(shutdown_report.closes, 1);
     assert_eq!(shutdown_report.closes_valid, 1);
     assert!(shutdown_report.valid);
-    assert_eq!(shutdown_closes, explicit_closes);
+    assert_eq!(shutdown_closes[&0], explicit_closes[&0]);
 
     let (idle_report, idle_closes) = run_open_epoch(false, 0);
     assert_eq!(idle_report.closes, 0);
