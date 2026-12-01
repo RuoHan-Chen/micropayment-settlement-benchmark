@@ -27,6 +27,13 @@ control_fifo="$fifo_dir/control"
 acknowledgement_fifo="$fifo_dir/ack"
 mkfifo "$control_fifo" "$acknowledgement_fifo"
 
+# One profile at a time: a second run must not snapshot settings another run has relaxed.
+exec 9>/tmp/payments-profile-engine.lock
+if ! flock -n 9; then
+    echo "another profile_engine.sh run holds /tmp/payments-profile-engine.lock" >&2
+    exit 2
+fi
+
 old_perf_event_paranoid=$(sysctl -n kernel.perf_event_paranoid)
 old_kptr_restrict=$(sysctl -n kernel.kptr_restrict)
 
