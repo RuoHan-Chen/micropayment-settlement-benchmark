@@ -1,0 +1,8 @@
+seed = 706
+accounts = 1000
+payments = 10000
+spend_rule = "deferred_two_epochs"
+epoch_length = 500
+
+[workload]
+kind = "uniform"

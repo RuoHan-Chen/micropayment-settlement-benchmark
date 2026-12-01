@@ -10,22 +10,91 @@
 
 ## Active Increment
 
-**Operator Phase 2, PR 5: settlement thread and validator stage**
+**Operator Phase 2, PR 6: drivers**
 
-Status: Complete, pending owner review (PR open, stacked on PR #25)
+Status: Complete, pending owner review (PR open, stacked on PR #26). Phase 2 complete; stop for owner review before Phase 3.
 
-Scope: move close assembly and checking into
-`payments_commonware::approval`, replace the credits thread with a settlement
-thread, gather each lane's epoch handoffs and outbox, store closes for
-nonblocking retrieval, and add deferred or concurrent close validation.
-Preserve the adapter's close-encoding golden guard, PR 4 decision/balance
-parity, and the `e` to `e+2` credit release rule. Add `EngineReport.valid`
-checks for invalid closes, credit mismatches, and faults. PR 6 drivers,
-pinning, timing, and benchmark runs remain out of scope. Files:
-`crates/payments-commonware/src/approval.rs` and `src/lib.rs`;
-`crates/payments-engine/src/lib.rs`, `src/bajillion.rs`, `src/tests.rs`, and
-`Cargo.toml`; this checkpoint; `docs/designs/operator-decisions.md`; and
-`docs/evidence/operator/pr5-settlement.md`.
+Scope: add `payments-bench --bin engine` with bounded closed- and open-loop
+drivers, CPU assignment/pinning, correctness records, and the Amendment 1
+per-point checks. Build requests before timed windows and preserve scenario
+seed parity. The engine smoke config is a bounded correctness smoke only; PR 7
+experiments remain out of scope. No checked-in report outputs are rewritten.
+
+The smoke uses closed runs with deferred and concurrent validators plus one
+low-rate open-loop point. Per-run driver overrides allow both driver modes in
+one config; the root driver remains the default.
+
+The engine config rejects unknown fields, checks `L + V` against the processor
+budget, and records role assignments or an unpinned reason. Requests are
+prepared from the scenario seed before timing. Open-loop queue and latency
+metrics use scheduled-arrival time; every point has Amendment 1 pass flags.
+The outcome sink correlates duplicate payment IDs with each lane's FIFO submit
+positions, since IDs may repeat in generated traces.
+
+PR #27 finding 2 follow-up: the watchdog starts before trace preparation. Both
+drivers poll the memory/swap watchdog and run-time limit during submission,
+stop further arrivals when a limit trips, shut down the engine, and write an
+invalid record with its `limit_reason`.
+
+PR #27 findings 3–6 follow-up: the open-loop scheduler is pinned and tracked
+separately from the CPU-0 submission worker. Queue samples now derive exact
+depths from completion timestamps at each sample cutoff, excluding late
+completions. Closed-loop latency is submit-to-outcome (includes bounded-queue
+wait); descriptive only, with submit wait recorded separately. The v2 smoke
+produced four valid, pinned records. The first v2 run exposed that pinning the
+scheduler on the shared runpoint thread reduced later `available_parallelism()`
+to one; moving scheduling to a scoped thread fixed the pinning leak.
+
+PR #27 findings A–C follow-up: a limited warmup aborts before measured runs;
+queue samples use exact completion cutoffs; closed-loop latency is measured
+from submit start through outcome and includes bounded-queue wait. The open
+scheduler and submitter are both pinned/tracked on CPU 0.
+
+PR #27 warmup-limit follow-up: `run_bench` truncates only `records.jsonl` and
+`records.csv` before warmups. The regression seeds both record files and
+unrelated `bench.toml`/text files, then verifies a time-limit error leaves
+records empty and preserves the unrelated files.
+
+Final v4 smoke command wrote four valid, pinned records; the open-loop point
+passed every Amendment 1 flag. The table and measurements are in
+`docs/evidence/operator/pr6-drivers.md`. This is a correctness smoke, not a
+performance claim. No PR 7 experiments were run and no report outputs were
+rewritten.
+
+Verification on the shared Linux cloud VM (Intel Xeon, 8 logical CPUs,
+31.3 GiB RAM), `rustc 1.95.0 (59807616e 2026-04-14)`:
+
+```sh
+cargo fmt --all --check  # passed
+cargo clippy --workspace --all-targets -- -D warnings  # passed
+cargo test -p payments-commonware -p payments-engine -p payments-bench -p payments-client  # 21 bench, 2 client, 8 commonware unit + 3 integration, 20 engine passed
+cargo test --workspace  # 95 passed, 0 failed; property and saturation tests passed
+cargo run --release -p payments-core --bin smoke -- scenarios/smoke.toml  # all invariants true
+cargo run --release -p payments-core --bin smoke -- scenarios/m0-uniform-10k.toml  # all invariants true
+cargo run --release -p payments-core --bin replay -- scenarios/m0-uniform-10k.toml --batch-size 100  # all 3 strategies matched
+cargo run --release -p payments-core --bin replay -- scenarios/m0-repeated-pairs-10k.toml --batch-size 100  # all 3 strategies matched
+cargo run --release -p payments-bench --bin finite -- bench/smoke.toml /home/ubuntu/pr6-finite-smoke-v4  # 3 records, all valid
+cargo run --release -p payments-bench --bin engine -- bench/engine-smoke.toml /home/ubuntu/pr6-engine-smoke-v4  # 4 records, all valid and pinned
+python3 scripts/build_report.py results/linux-smoke /home/ubuntu/pr6-report-v4  # wrote 574 claims; generated outputs byte-identical
+git diff --check  # passed after documentation updates
+```
+
+The no-flag report comparison excluded `class/` and `protocols/`, which are
+present in the committed report directory but are not emitted by
+`build_report.py`; all generated outputs were byte-identical. In an earlier
+PR 6 run, `payments_core::strategy_tests::randomized_replays_match_the_reference`
+failed on a zero-payment proptest case and its isolated rerun reproduced it.
+The final post-merge workspace run passed that property test and the saturation
+tests; no tests were changed to mask the earlier failure.
+
+Recommended next increment: Operator Phase 3, PR 7 experiments, only after
+owner review.
+
+## Previous Increment (operator Phase 2, PR 5)
+
+**Settlement thread and validator stage**
+
+Status: Complete; PR #26 (unmerged).
 
 - The settlement thread sorts handoffs by account, validates lane outbox
   totals against handoff totals, assembles one close per epoch, stores it, and
@@ -83,8 +152,8 @@ blocked-settlement tests pass. `cargo clippy` also prompted grouping settlement
 inputs in a context struct. Full parity data, validator outcomes, finite smoke
 validity, and the inferred handoff-total API choice are in
 `docs/evidence/operator/pr5-settlement.md`. No Commonware API conflict was
-found; no new external package version or `unsafe` was added. Recommended
-next increment: Operator Phase 2, PR 6.
+found; no new external package version or `unsafe` was added. At the PR 5
+gate, the recommended next increment was Operator Phase 2, PR 6.
 
 ## Previous Increment (operator Phase 2, PR 4)
 

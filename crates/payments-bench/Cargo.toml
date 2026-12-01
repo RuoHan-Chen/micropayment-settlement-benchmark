@@ -6,7 +6,9 @@ rust-version = "1.95"
 
 [dependencies]
 libc = "0.2"
+payments-client = { path = "../payments-client" }
 payments-commonware = { path = "../payments-commonware" }
+payments-engine = { path = "../payments-engine" }
 payments-gateway-model = { path = "../payments-gateway-model" }
 payments-core = { path = "../payments-core" }
 rand = "0.8"
@@ -23,3 +25,7 @@ path = "src/bin/finite.rs"
 [[bin]]
 name = "saturation"
 path = "src/bin/saturation.rs"
+
+[[bin]]
+name = "engine"
+path = "src/bin/engine.rs"
