@@ -1,0 +1,10 @@
+# Operator PR 7 (E1): m1-repeated-pairs-1m's seed, accounts and workload at 400,000 payments, Immediate (the old adapter's only rule).
+seed = 1
+accounts = 10000
+# Large enough that no payer drains its balance over the trace.
+initial_balance = 10000000
+payments = 400000
+
+[workload]
+kind = "repeated_pairs"
+pairs = 100

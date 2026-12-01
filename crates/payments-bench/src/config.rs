@@ -116,3 +116,19 @@ impl BenchConfig {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pr7_e1_finite_config_and_scenarios_validate() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let path = root.join("bench/e1-baseline.toml");
+        let config =
+            BenchConfig::load(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        config
+            .load_scenarios(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    }
+}

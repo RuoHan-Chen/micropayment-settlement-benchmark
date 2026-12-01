@@ -1,0 +1,447 @@
+{
+  "E1": {
+    "e-repeated-pairs-400k": {
+      "operator_only_median": 21927.31241515455,
+      "runs": 5,
+      "with_validator_median": 20384.921299074093
+    },
+    "e-uniform-400k": {
+      "operator_only_median": 20979.895067724847,
+      "runs": 5,
+      "with_validator_median": 12547.34433430343
+    }
+  },
+  "E10": {
+    "L2-V2": {
+      "confirmed": true,
+      "median_accepted_per_second": 37115.20048608627,
+      "median_max_validator_backlog": 3,
+      "median_settled_throughput": 36499.96142923252,
+      "predicted_cap": 64000,
+      "runs": 5
+    },
+    "L3-V3": {
+      "confirmed": true,
+      "median_accepted_per_second": 51335.47551311112,
+      "median_max_validator_backlog": 4,
+      "median_settled_throughput": 50142.39433305904,
+      "predicted_cap": 96000,
+      "runs": 5
+    },
+    "L4-V2": {
+      "confirmed": true,
+      "median_accepted_per_second": 72976.29338262939,
+      "median_max_validator_backlog": 70,
+      "median_settled_throughput": 58561.5152936606,
+      "predicted_cap": 64000,
+      "runs": 5
+    }
+  },
+  "E2": {
+    "repeated-pairs": {
+      "a_L1_over_E1_operator_only": {
+        "high": 0.9998738344656133,
+        "low": 0.7977844660240729,
+        "pairs": 5,
+        "ratio": 0.8792260933170866
+      },
+      "a_confirmed": false,
+      "amdahl_parallel_fraction": 0.9493,
+      "b_L4_over_L1": {
+        "high": 4.039821911394045,
+        "low": 3.4834747975269966,
+        "pairs": 5,
+        "ratio": 3.5530966227188254
+      },
+      "b_confirmed": true,
+      "backpressure_median": {
+        "1": 0,
+        "2": 0,
+        "4": 179,
+        "6": 1745
+      },
+      "c_confirmed": true,
+      "c_p99_L4_over_L1": {
+        "high": 1.1400101345270715,
+        "low": 0.9719397350970624,
+        "pairs": 5,
+        "ratio": 1.1022649335041428
+      },
+      "median_p99_ms": {
+        "1": 16.881202,
+        "2": 18.519057,
+        "4": 18.607557,
+        "6": 16.701562
+      },
+      "median_rate": {
+        "1": 19279.065231719585,
+        "2": 38192.15598904664,
+        "4": 68500.38156399879,
+        "6": 91391.50194658882
+      },
+      "runs": {
+        "1": 5,
+        "2": 5,
+        "4": 5,
+        "6": 5
+      },
+      "scenario": "e-repeated-pairs-400k-deferred",
+      "speedup": {
+        "1": 1.0,
+        "2": 1.9810170010841397,
+        "4": 3.5530966227188254,
+        "6": 4.740452965334835
+      }
+    },
+    "uniform": {
+      "a_L1_over_E1_operator_only": {
+        "high": 0.9864230808677077,
+        "low": 0.7813592357685907,
+        "pairs": 5,
+        "ratio": 0.8739959717467332
+      },
+      "a_confirmed": false,
+      "amdahl_parallel_fraction": 0.9909,
+      "b_L4_over_L1": {
+        "high": 4.4741619972591,
+        "low": 3.010690539171611,
+        "pairs": 5,
+        "ratio": 3.855308681381458
+      },
+      "b_confirmed": true,
+      "backpressure_median": {
+        "1": 0,
+        "2": 2,
+        "4": 801,
+        "6": 1397
+      },
+      "c_confirmed": true,
+      "c_p99_L4_over_L1": {
+        "high": 1.3240563890137167,
+        "low": 0.5315144264857138,
+        "pairs": 5,
+        "ratio": 1.1014926662111153
+      },
+      "median_p99_ms": {
+        "1": 19.036272,
+        "2": 18.914187,
+        "4": 20.968314,
+        "6": 19.287947
+      },
+      "median_rate": {
+        "1": 18336.34377686067,
+        "2": 37343.79208404286,
+        "4": 70692.26534772581,
+        "6": 105427.4119533067
+      },
+      "runs": {
+        "1": 5,
+        "2": 5,
+        "4": 5,
+        "6": 5
+      },
+      "scenario": "e-uniform-400k-deferred",
+      "speedup": {
+        "1": 1.0,
+        "2": 2.036599691764528,
+        "4": 3.855308681381458,
+        "6": 5.749641980772064
+      }
+    }
+  },
+  "E3": {
+    "engine_runs": 40,
+    "inline_runs": 20,
+    "median_p99_ms": {
+      "engine L=1, validator concurrent_1": {
+        "2000.0": 0.402532,
+        "4000.0": 0.325774,
+        "8000.0": 2.354371,
+        "12000.0": 69.052575
+      },
+      "engine L=1, validator deferred": {
+        "2000.0": 1.548112,
+        "4000.0": 0.326984,
+        "8000.0": 2.215443,
+        "12000.0": 71.536715
+      },
+      "old adapter, inline close + check": {
+        "2000.0": 34.205599,
+        "4000.0": 32.376886,
+        "8000.0": 34.166597,
+        "12000.0": 831.054647
+      }
+    },
+    "verdict": {
+      "engine L=1, validator concurrent_1": {
+        "confirmed": false,
+        "engine_at_or_under_10ms": {
+          "2000.0": true,
+          "4000.0": true,
+          "8000.0": true,
+          "12000.0": false
+        },
+        "rates_where_inline_exceeds_10ms": [
+          2000.0,
+          4000.0,
+          8000.0,
+          12000.0
+        ]
+      },
+      "engine L=1, validator deferred": {
+        "confirmed": false,
+        "engine_at_or_under_10ms": {
+          "2000.0": true,
+          "4000.0": true,
+          "8000.0": true,
+          "12000.0": false
+        },
+        "rates_where_inline_exceeds_10ms": [
+          2000.0,
+          4000.0,
+          8000.0,
+          12000.0
+        ]
+      }
+    }
+  },
+  "E4": {
+    "L4": {
+      "confirmed": true,
+      "highest_sustainable_rate": 42000.0,
+      "points": {
+        "21000.0": {
+          "median_p99_ms": 13.920403,
+          "passes": 2,
+          "runs": 5,
+          "sustainable": false
+        },
+        "35000.0": {
+          "median_p99_ms": 76.725521,
+          "passes": 0,
+          "runs": 5,
+          "sustainable": false
+        },
+        "42000.0": {
+          "median_p99_ms": 3.615197,
+          "passes": 5,
+          "runs": 5,
+          "sustainable": true
+        },
+        "49000.0": {
+          "median_p99_ms": "censored",
+          "passes": 1,
+          "runs": 5,
+          "sustainable": false
+        },
+        "56000.0": {
+          "median_p99_ms": "censored",
+          "passes": 0,
+          "runs": 5,
+          "sustainable": false
+        },
+        "63000.0": {
+          "median_p99_ms": 126.451087,
+          "passes": 0,
+          "runs": 5,
+          "sustainable": false
+        }
+      }
+    },
+    "L6": {
+      "confirmed": true,
+      "highest_sustainable_rate": 31000.0,
+      "points": {
+        "31000.0": {
+          "median_p99_ms": 4.645369,
+          "passes": 4,
+          "runs": 5,
+          "sustainable": true
+        },
+        "52000.0": {
+          "median_p99_ms": 6.121022,
+          "passes": 3,
+          "runs": 5,
+          "sustainable": false
+        },
+        "63000.0": {
+          "median_p99_ms": 29.475546,
+          "passes": 2,
+          "runs": 5,
+          "sustainable": false
+        },
+        "73000.0": {
+          "median_p99_ms": 36.710699,
+          "passes": 1,
+          "runs": 5,
+          "sustainable": false
+        },
+        "84000.0": {
+          "median_p99_ms": 223.656408,
+          "passes": 0,
+          "runs": 5,
+          "sustainable": false
+        },
+        "94000.0": {
+          "median_p99_ms": 310.244056,
+          "passes": 0,
+          "runs": 5,
+          "sustainable": false
+        }
+      }
+    }
+  },
+  "E8": {
+    "label": "projection, not a measurement",
+    "lane_cores_for_1m_per_second": 56.583276548354114,
+    "median_cpu_seconds_per_accepted_L4": 9.713332828263672e-05,
+    "median_rate_per_lane_L4": 17673.066336931453,
+    "total_cores_for_1m_per_second_from_cpu_seconds": 97.13332828263671
+  },
+  "E9": {
+    "L1": {
+      "largest_shared_symbol": [
+        0.39,
+        "malloc"
+      ],
+      "other_percent": 12.670000000000945,
+      "shared_percent": 1.2600000000000002,
+      "signature_percent": 86.16999999999999,
+      "top_symbols": [
+        [
+          31.91,
+          "<&curve25519_dalek::backend::vector::avx2::field::FieldElement2625x4 as <&curve25519_dalek::backend::vector::avx2::field::FieldElement2625x4 as core::ops::arith::Mul>::mul::__Impl_mul__>::_impl_mul"
+        ],
+        [
+          11.85,
+          "<curve25519_dalek::backend::vector::avx2::field::FieldElement2625x4 as curve25519_dalek::backend::vector::avx2::field::FieldElement2625x4::square_and_negate_D::__Impl_square_and_negate_D__>::_impl_square_and_negate_D"
+        ],
+        [
+          9.1,
+          "curve25519_dalek::backend::serial::u64::field::FieldElement51::pow2k"
+        ],
+        [
+          7.56,
+          "<&curve25519_dalek::backend::serial::u64::field::FieldElement51 as core::ops::arith::Mul>::mul"
+        ],
+        [
+          6.43,
+          "sha2::sha256::soft::unroll::compress"
+        ],
+        [
+          6.1,
+          "<curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint as curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint::double::__Impl_double__>::_impl_double"
+        ],
+        [
+          2.94,
+          "_ZN16curve25519_dalek7backend6vector10scalar_mul19vartime_double_base9spec_avx23mul9_impl_mul17h5b15c5904fbe72f6E.llvm.12494471777002040670"
+        ],
+        [
+          2.67,
+          "<curve25519_dalek::backend::serial::curve_models::AffineNielsPoint as subtle::ConditionallySelectable>::conditional_assign"
+        ],
+        [
+          1.85,
+          "sha2::sha512::x86_avx2::compress"
+        ],
+        [
+          1.3,
+          "finish_task_switch.isra.0"
+        ],
+        [
+          1.05,
+          "subtle::black_box"
+        ],
+        [
+          1.03,
+          "do_syscall_64"
+        ],
+        [
+          0.98,
+          "<&curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint as <&curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint as core::ops::arith::Add<&curve25519_dalek::backend::vector::avx2::edwards::CachedPoint>>::add::__Impl_add__>::_impl_add"
+        ],
+        [
+          0.87,
+          "<&curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint as <&curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint as core::ops::arith::Sub<&curve25519_dalek::backend::vector::avx2::edwards::CachedPoint>>::sub::__Impl_sub__>::_impl_sub"
+        ],
+        [
+          0.83,
+          "curve25519_dalek::window::LookupTable<T>::select"
+        ]
+      ]
+    },
+    "L4": {
+      "confirmed": true,
+      "largest_shared_symbol": [
+        0.32,
+        "malloc"
+      ],
+      "other_percent": 8.380000000000695,
+      "shared_percent": 0.7000000000000002,
+      "signature_percent": 90.71999999999998,
+      "top_symbols": [
+        [
+          34.29,
+          "<&curve25519_dalek::backend::vector::avx2::field::FieldElement2625x4 as <&curve25519_dalek::backend::vector::avx2::field::FieldElement2625x4 as core::ops::arith::Mul>::mul::__Impl_mul__>::_impl_mul"
+        ],
+        [
+          13.17,
+          "<curve25519_dalek::backend::vector::avx2::field::FieldElement2625x4 as curve25519_dalek::backend::vector::avx2::field::FieldElement2625x4::square_and_negate_D::__Impl_square_and_negate_D__>::_impl_square_and_negate_D"
+        ],
+        [
+          9.82,
+          "curve25519_dalek::backend::serial::u64::field::FieldElement51::pow2k"
+        ],
+        [
+          7.09,
+          "<&curve25519_dalek::backend::serial::u64::field::FieldElement51 as core::ops::arith::Mul>::mul"
+        ],
+        [
+          6.89,
+          "<curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint as curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint::double::__Impl_double__>::_impl_double"
+        ],
+        [
+          6.4,
+          "sha2::sha256::soft::unroll::compress"
+        ],
+        [
+          2.97,
+          "_ZN16curve25519_dalek7backend6vector10scalar_mul19vartime_double_base9spec_avx23mul9_impl_mul17h5b15c5904fbe72f6E.llvm.12494471777002040670"
+        ],
+        [
+          2.53,
+          "<curve25519_dalek::backend::serial::curve_models::AffineNielsPoint as subtle::ConditionallySelectable>::conditional_assign"
+        ],
+        [
+          1.94,
+          "sha2::sha512::x86_avx2::compress"
+        ],
+        [
+          0.97,
+          "<&curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint as <&curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint as core::ops::arith::Sub<&curve25519_dalek::backend::vector::avx2::edwards::CachedPoint>>::sub::__Impl_sub__>::_impl_sub"
+        ],
+        [
+          0.94,
+          "<&curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint as <&curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint as core::ops::arith::Add<&curve25519_dalek::backend::vector::avx2::edwards::CachedPoint>>::add::__Impl_add__>::_impl_add"
+        ],
+        [
+          0.77,
+          "curve25519_dalek::window::LookupTable<T>::select"
+        ],
+        [
+          0.72,
+          "subtle::black_box"
+        ],
+        [
+          0.52,
+          "curve25519_dalek::backend::serial::curve_models::<impl core::ops::arith::Add<&curve25519_dalek::backend::serial::curve_models::AffineNielsPoint> for &curve25519_dalek::edwards::EdwardsPoint>::add"
+        ],
+        [
+          0.41,
+          "do_syscall_64"
+        ]
+      ]
+    }
+  },
+  "machine": "shared Linux VM, 8 logical CPUs"
+}

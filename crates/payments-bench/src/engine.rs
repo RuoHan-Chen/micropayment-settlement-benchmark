@@ -27,6 +27,8 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     error::Error,
+    fs::{File, OpenOptions},
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     sync::{
         mpsc::{self, Receiver, Sender},
@@ -204,7 +206,7 @@ impl EngineBenchConfig {
         if !(limits.max_rss_gib > 0.0
             && limits.max_rss_gib <= 12.0
             && limits.max_run_seconds > 0.0
-            && limits.max_run_seconds <= 60.0)
+            && limits.max_run_seconds <= 120.0)
             || limits.rss_sample_interval_ms == 0
             || limits.rss_sample_interval_ms > 1_000
         {
@@ -801,10 +803,96 @@ fn driver_limit_reason(
     }
 }
 
+struct PerfControl {
+    control: File,
+    acknowledgement: BufReader<File>,
+    enabled: bool,
+}
+
+impl PerfControl {
+    fn from_environment(measured: bool) -> Result<Option<Self>, String> {
+        if !measured {
+            return Ok(None);
+        }
+        let control_path = std::env::var_os("PAYMENTS_PERF_CTL_FIFO");
+        let acknowledgement_path = std::env::var_os("PAYMENTS_PERF_ACK_FIFO");
+        match (control_path, acknowledgement_path) {
+            (None, None) => Ok(None),
+            (Some(_), None) | (None, Some(_)) => Err(
+                "PAYMENTS_PERF_CTL_FIFO and PAYMENTS_PERF_ACK_FIFO must be set together"
+                    .to_string(),
+            ),
+            (Some(control_path), Some(acknowledgement_path)) => {
+                let control =
+                    OpenOptions::new()
+                        .write(true)
+                        .open(&control_path)
+                        .map_err(|error| {
+                            format!(
+                                "open perf control FIFO {}: {error}",
+                                PathBuf::from(&control_path).display()
+                            )
+                        })?;
+                let acknowledgement = OpenOptions::new()
+                    .read(true)
+                    .open(&acknowledgement_path)
+                    .map_err(|error| {
+                        format!(
+                            "open perf acknowledgement FIFO {}: {error}",
+                            PathBuf::from(&acknowledgement_path).display()
+                        )
+                    })?;
+                Ok(Some(Self {
+                    control,
+                    acknowledgement: BufReader::new(acknowledgement),
+                    enabled: false,
+                }))
+            }
+        }
+    }
+
+    fn command(&mut self, command: &str) -> Result<(), String> {
+        self.control
+            .write_all(format!("{command}\n").as_bytes())
+            .map_err(|error| format!("write perf {command} command: {error}"))?;
+        self.control
+            .flush()
+            .map_err(|error| format!("flush perf {command} command: {error}"))?;
+        if command == "enable" {
+            self.enabled = true;
+        }
+        let mut acknowledgement = String::new();
+        self.acknowledgement
+            .read_line(&mut acknowledgement)
+            .map_err(|error| format!("read perf {command} acknowledgement: {error}"))?;
+        let acknowledgement = acknowledgement
+            .trim_matches(|character: char| character == '\0' || character.is_whitespace());
+        if acknowledgement != "ack" {
+            return Err(format!(
+                "unexpected perf {command} acknowledgement: {:?}",
+                acknowledgement
+            ));
+        }
+        if command == "disable" {
+            self.enabled = false;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for PerfControl {
+    fn drop(&mut self) {
+        if self.enabled {
+            let _ = self.command("disable");
+        }
+    }
+}
+
 struct DriverRuntime {
     pinning: Pinning,
     watchdog: Arc<Watchdog>,
     max_run: Duration,
+    profile_control: bool,
 }
 
 struct ClosedOutput {
@@ -830,12 +918,17 @@ fn run_closed(
         pinning,
         watchdog,
         max_run,
+        profile_control,
     } = runtime;
     let (sinks, receiver, starts, start_times) = timed_sinks(run.lanes, payments.len());
     let worker_start_times = Arc::clone(&start_times);
     let worker = thread::spawn(move || {
         pinning.apply_driver();
         let engine = create_engine(scenario.clone(), &run, queue_capacity, &pinning, sinks)?;
+        let mut perf_control = PerfControl::from_environment(profile_control)?;
+        if let Some(perf_control) = perf_control.as_mut() {
+            perf_control.command("enable")?;
+        }
         let cpu_start = process_cpu_seconds();
         let start = Instant::now();
         let mut first_submit = None;
@@ -875,13 +968,19 @@ fn run_closed(
             }
         }
         finish_epochs(&engine, &scenario, submitted_count, next_epoch)?;
-        let report = engine.shutdown().map_err(|error| error.to_string())?;
+        let report = engine.shutdown();
+        let execution_seconds = start.elapsed().as_secs_f64();
+        let cpu_seconds = process_cpu_seconds() - cpu_start;
+        if let Some(perf_control) = perf_control.as_mut() {
+            perf_control.command("disable")?;
+        }
+        let report = report.map_err(|error| error.to_string())?;
         Ok::<_, String>((
             report,
             first_submit,
             submitted_count,
-            start.elapsed().as_secs_f64(),
-            process_cpu_seconds() - cpu_start,
+            execution_seconds,
+            cpu_seconds,
             submit_wait_ns_total,
             limit_reason,
         ))
@@ -952,6 +1051,7 @@ fn run_open(
         pinning,
         watchdog,
         max_run,
+        ..
     } = runtime;
     let total_seconds = config.warmup_seconds + config.measure_seconds;
     let offered_total = (rate * total_seconds).ceil() as usize;
@@ -1456,6 +1556,7 @@ struct RunPointContext<'a> {
     repetition: u32,
     order_index: usize,
     offered_rate: Option<f64>,
+    profile_control: bool,
     environment: &'a Environment,
     watchdog: &'a Arc<Watchdog>,
 }
@@ -1470,6 +1571,7 @@ fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error
         repetition,
         order_index,
         offered_rate,
+        profile_control,
         environment,
         watchdog,
     } = context;
@@ -1487,6 +1589,7 @@ fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error
                     pinning: pinning.clone(),
                     watchdog: Arc::clone(watchdog),
                     max_run: Duration::from_secs_f64(config.limits.max_run_seconds),
+                    profile_control,
                 },
                 payments,
                 requests,
@@ -1526,6 +1629,7 @@ fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error
                 pinning: pinning.clone(),
                 watchdog: Arc::clone(watchdog),
                 max_run: Duration::from_secs_f64(config.limits.max_run_seconds),
+                profile_control: false,
             };
             let scheduler_payments = &input.payments;
             let output = thread::scope(|scope| {
@@ -1642,6 +1746,7 @@ pub fn run_bench(
                     repetition: warmup_index,
                     order_index: 0,
                     offered_rate: rate,
+                    profile_control: false,
                     environment: &environment,
                     watchdog: &watchdog,
                 })?;
@@ -1683,6 +1788,7 @@ pub fn run_bench(
                     repetition,
                     order_index,
                     offered_rate: rate,
+                    profile_control: true,
                     environment: &environment,
                     watchdog: &watchdog,
                 })?;
@@ -1841,6 +1947,7 @@ final_queue_limit = 0.01
                 pinning,
                 watchdog,
                 max_run: Duration::from_secs_f64(config.limits.max_run_seconds),
+                profile_control: false,
             },
             payments,
             requests,
@@ -1915,6 +2022,28 @@ final_queue_limit = 0.01
         let source = format!("{VALID_CONFIG}\nunknown = true\n");
         let error = toml::from_str::<EngineBenchConfig>(&source).unwrap_err();
         assert!(error.to_string().contains("unknown field `unknown`"));
+    }
+
+    #[test]
+    fn pr7_engine_configs_and_scenarios_validate() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for relative in [
+            "bench/e2-scaling-repeated-pairs.toml",
+            "bench/e2-scaling-uniform.toml",
+            "bench/e3-engine.toml",
+            "bench/e4-latency-L4.toml",
+            "bench/e4-latency-L6.toml",
+            "bench/e9-profile-L1.toml",
+            "bench/e9-profile-L4.toml",
+            "bench/e10-validators.toml",
+        ] {
+            let path = root.join(relative);
+            let config = EngineBenchConfig::load(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            config
+                .load_scenario(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        }
     }
 
     #[test]

@@ -1,0 +1,18 @@
+# Operator PR 7, E10: closed loop with concurrent validators; throughput through the final close.
+name = "e10-validators"
+scenario = "../scenarios/e-uniform-400k-deferred.toml"
+driver = "closed"
+runs = [
+  { lanes = 2, validator = { concurrent = 2 } },
+  { lanes = 3, validator = { concurrent = 3 } },
+  { lanes = 4, validator = { concurrent = 2 } },
+]
+repetitions = 5
+warmup = 1
+seed_check = true
+queue_capacity = 256
+
+[limits]
+max_rss_gib = 12.0
+max_run_seconds = 60.0
+rss_sample_interval_ms = 100

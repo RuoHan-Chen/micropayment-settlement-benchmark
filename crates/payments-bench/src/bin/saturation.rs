@@ -63,11 +63,25 @@ fn execute() -> Result<bool, Box<dyn Error>> {
     );
 
     let calibrated_rate = calibrate(&Stream::generate(&scenario, config.calibration_payments));
-    let longest = (config.screening.warmup_seconds + config.screening.measure_seconds)
-        .max(config.confirmed.warmup_seconds + config.confirmed.measure_seconds);
-    let length = (calibrated_rate * config.headroom * longest)
-        .ceil()
-        .min(MAX_STREAM_LENGTH);
+    let length = if config.fixed_rates.is_empty() {
+        let longest = (config.screening.warmup_seconds + config.screening.measure_seconds)
+            .max(config.confirmed.warmup_seconds + config.confirmed.measure_seconds);
+        (calibrated_rate * config.headroom * longest)
+            .ceil()
+            .min(MAX_STREAM_LENGTH)
+    } else {
+        let max_rate = config.fixed_rates.iter().copied().fold(0.0, f64::max);
+        let stream_length = (max_rate
+            * (config.confirmed.warmup_seconds + config.confirmed.measure_seconds))
+            .ceil();
+        if !stream_length.is_finite() || stream_length > MAX_STREAM_LENGTH {
+            return Err(format!(
+                "fixed-rate stream length {stream_length:.0} exceeds the {MAX_STREAM_LENGTH:.0}-payment cap"
+            )
+            .into());
+        }
+        stream_length
+    };
     eprintln!("calibrated {calibrated_rate:.0} payments/s; generating {length:.0} payments");
     let stream = Stream::generate(&scenario, length as u64);
     if watchdog.over_limit() {
@@ -88,20 +102,27 @@ fn execute() -> Result<bool, Box<dyn Error>> {
     }
     let mut records = Vec::new();
     let mut samples = Vec::new();
-    let mut knees = Vec::new();
-    for strategy in strategies.iter_mut() {
-        match search.screen(strategy.as_mut(), &mut records, log) {
-            Some(knee) => knees.push(knee),
-            None => eprintln!("{}: no sustainable screening rate", strategy.name()),
+    let completed = if let Some(completed) =
+        search.confirm_fixed_rates(&mut strategies, &mut records, &mut samples, log)
+    {
+        completed
+    } else {
+        let mut knees = Vec::new();
+        for strategy in strategies.iter_mut() {
+            match search.screen(strategy.as_mut(), &mut records, log) {
+                Some(knee) => knees.push(knee),
+                None => eprintln!("{}: no sustainable screening rate", strategy.name()),
+            }
+            write_records(&output, "points", &records)?;
         }
-        write_records(&output, "points", &records)?;
-    }
-    let mut completed = knees.len() == strategies.len();
-    if completed {
-        let rates = confirmed_rates(&knees, &config.confirm_fractions, search.max_rate());
-        eprintln!("screening knees {knees:?}; confirming rates {rates:?}");
-        completed = search.confirm(&mut strategies, &rates, &mut records, &mut samples, log);
-    }
+        let mut completed = knees.len() == strategies.len();
+        if completed {
+            let rates = confirmed_rates(&knees, &config.confirm_fractions, search.max_rate());
+            eprintln!("screening knees {knees:?}; confirming rates {rates:?}");
+            completed = search.confirm(&mut strategies, &rates, &mut records, &mut samples, log);
+        }
+        completed
+    };
     write_records(&output, "points", &records)?;
     write_records(&output, "queue", &samples)?;
     std::fs::copy(&config_path, output.join("saturation.toml"))?;

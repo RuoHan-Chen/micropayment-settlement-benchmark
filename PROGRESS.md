@@ -2,7 +2,7 @@
 
 ## Current State
 
-- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed; PR 1 was owner-approved as PR #22 (unmerged), PR 2 was owner-approved as PR #23 (unmerged), PR 3 is open as #24, PR 4 is open as #25, and PRs 5–6 were pre-authorized in sequence.
+- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed; PRs 1–6 (#22–#27) and the paper reference (#28) were merged to `main` on 2026-12-01; PR 7 (experiments) is open, PR 8 pre-authorized.
 - Repository setup: complete locally.
 - Implementation: Stages 00 through 08 complete.
 - Benchmark machine: the Linux cloud-agent VM (shared, Intel Xeon, 8 logical CPUs, 31 GiB RAM), by owner decision on 2026-11-29. An Apple M4 rerun is optional.
@@ -10,85 +10,45 @@
 
 ## Active Increment
 
-**Operator Phase 2, PR 6: drivers**
+**Operator Phase 3, PR 7: experiments**
 
-Status: Complete, pending owner review (PR open, stacked on PR #26). Phase 2 complete; stop for owner review before Phase 3.
+Status: Complete, pending owner review. Stop at the gate; PR 8 (write-up) is pre-authorized by the owner ("do 7&8").
 
-Scope: add `payments-bench --bin engine` with bounded closed- and open-loop
-drivers, CPU assignment/pinning, correctness records, and the Amendment 1
-per-point checks. Build requests before timed windows and preserve scenario
-seed parity. The engine smoke config is a bounded correctness smoke only; PR 7
-experiments remain out of scope. No checked-in report outputs are rewritten.
+Scope: predictions committed first (`docs/evidence/operator/pr7-predictions.md`, commits `112daea` and `3d840de`, before any run), then E1, E2, E3, E4, E9, E10 runs and the E8 projection, one analysis script, figures and one results note per experiment (`docs/evidence/operator/e*.md`). Harness additions: saturation `fixed_rates`, perf FIFO control around the closed-loop timed region (`scripts/profile_engine.sh`), engine-only 120 s run cap. No existing report, record or figure was rewritten.
 
-The smoke uses closed runs with deferred and concurrent validators plus one
-low-rate open-loop point. Per-run driver overrides allow both driver modes in
-one config; the root driver remains the default.
-
-The engine config rejects unknown fields, checks `L + V` against the processor
-budget, and records role assignments or an unpinned reason. Requests are
-prepared from the scenario seed before timing. Open-loop queue and latency
-metrics use scheduled-arrival time; every point has Amendment 1 pass flags.
-The outcome sink correlates duplicate payment IDs with each lane's FIFO submit
-positions, since IDs may repeat in generated traces.
-
-PR #27 finding 2 follow-up: the watchdog starts before trace preparation. Both
-drivers poll the memory/swap watchdog and run-time limit during submission,
-stop further arrivals when a limit trips, shut down the engine, and write an
-invalid record with its `limit_reason`.
-
-PR #27 findings 3–6 follow-up: the open-loop scheduler is pinned and tracked
-separately from the CPU-0 submission worker. Queue samples now derive exact
-depths from completion timestamps at each sample cutoff, excluding late
-completions. Closed-loop latency is submit-to-outcome (includes bounded-queue
-wait); descriptive only, with submit wait recorded separately. The v2 smoke
-produced four valid, pinned records. The first v2 run exposed that pinning the
-scheduler on the shared runpoint thread reduced later `available_parallelism()`
-to one; moving scheduling to a scoped thread fixed the pinning leak.
-
-PR #27 findings A–C follow-up: a limited warmup aborts before measured runs;
-queue samples use exact completion cutoffs; closed-loop latency is measured
-from submit start through outcome and includes bounded-queue wait. The open
-scheduler and submitter are both pinned/tracked on CPU 0.
-
-PR #27 warmup-limit follow-up: `run_bench` truncates only `records.jsonl` and
-`records.csv` before warmups. The regression seeds both record files and
-unrelated `bench.toml`/text files, then verifies a time-limit error leaves
-records empty and preserves the unrelated files.
-
-Final v4 smoke command wrote four valid, pinned records; the open-loop point
-passed every Amendment 1 flag. The table and measurements are in
-`docs/evidence/operator/pr6-drivers.md`. This is a correctness smoke, not a
-performance claim. No PR 7 experiments were run and no report outputs were
-rewritten.
-
-Verification on the shared Linux cloud VM (Intel Xeon, 8 logical CPUs,
-31.3 GiB RAM), `rustc 1.95.0 (59807616e 2026-04-14)`:
+Commands (shared Linux cloud VM, Intel Xeon, 8 logical CPUs, 31.3 GiB RAM, `rustc 1.95.0`), run one at a time from clean commits `09c6f88` (E1–E3, E9, E10) and `e13bc2e` (E4):
 
 ```sh
-cargo fmt --all --check  # passed
-cargo clippy --workspace --all-targets -- -D warnings  # passed
-cargo test -p payments-commonware -p payments-engine -p payments-bench -p payments-client  # 21 bench, 2 client, 8 commonware unit + 3 integration, 20 engine passed
-cargo test --workspace  # 95 passed, 0 failed; property and saturation tests passed
-cargo run --release -p payments-core --bin smoke -- scenarios/smoke.toml  # all invariants true
-cargo run --release -p payments-core --bin smoke -- scenarios/m0-uniform-10k.toml  # all invariants true
-cargo run --release -p payments-core --bin replay -- scenarios/m0-uniform-10k.toml --batch-size 100  # all 3 strategies matched
-cargo run --release -p payments-core --bin replay -- scenarios/m0-repeated-pairs-10k.toml --batch-size 100  # all 3 strategies matched
-cargo run --release -p payments-bench --bin finite -- bench/smoke.toml /home/ubuntu/pr6-finite-smoke-v4  # 3 records, all valid
-cargo run --release -p payments-bench --bin engine -- bench/engine-smoke.toml /home/ubuntu/pr6-engine-smoke-v4  # 4 records, all valid and pinned
-python3 scripts/build_report.py results/linux-smoke /home/ubuntu/pr6-report-v4  # wrote 574 claims; generated outputs byte-identical
-git diff --check  # passed after documentation updates
+cargo run --release -p payments-bench --bin finite -- bench/e1-baseline.toml results/linux-smoke/operator/e1-baseline  # 40/40 valid
+cargo run --release -p payments-bench --bin engine -- bench/e2-scaling-uniform.toml results/linux-smoke/operator/e2-scaling-uniform  # 20/20 valid
+cargo run --release -p payments-bench --bin engine -- bench/e2-scaling-repeated-pairs.toml results/linux-smoke/operator/e2-scaling-repeated-pairs  # 20/20 valid
+cargo run --release -p payments-bench --bin saturation -- bench/e3-inline-close.toml results/linux-smoke/operator/e3-inline-close  # 20 points, all correct, 0 sustainable
+cargo run --release -p payments-bench --bin engine -- bench/e3-engine.toml results/linux-smoke/operator/e3-engine  # 40/40 valid
+cargo run --release -p payments-bench --bin engine -- bench/e10-validators.toml results/linux-smoke/operator/e10-validators  # 15/15 valid
+scripts/profile_engine.sh bench/e9-profile-L1.toml results/linux-smoke/operator/e9-profile-L1  # 1/1 valid
+scripts/profile_engine.sh bench/e9-profile-L4.toml results/linux-smoke/operator/e9-profile-L4  # 1/1 valid
+cargo run --release -p payments-bench --bin engine -- bench/e4-latency-L4.toml results/linux-smoke/operator/e4-latency-L4  # 30/30 valid, peak RSS 3.60 GiB
+cargo run --release -p payments-bench --bin engine -- bench/e4-latency-L6.toml results/linux-smoke/operator/e4-latency-L6  # 30/30 valid, peak RSS 5.34 GiB
+python3 scripts/analyze_operator.py results/linux-smoke/operator results/linux-smoke/operator/analysis  # gate: every figure and summary.json from raw records
 ```
 
-The no-flag report comparison excluded `class/` and `protocols/`, which are
-present in the committed report directory but are not emitted by
-`build_report.py`; all generated outputs were byte-identical. In an earlier
-PR 6 run, `payments_core::strategy_tests::randomized_replays_match_the_reference`
-failed on a zero-payment proptest case and its isolated rerun reproduced it.
-The final post-merge workspace run passed that property test and the saturation
-tests; no tests were changed to mask the earlier failure.
+Results (medians; closed-loop rates are finite-trace completion, not sustainable):
 
-Recommended next increment: Operator Phase 3, PR 7 experiments, only after
-owner review.
+| # | Verdict | Key numbers |
+|---|---|---|
+| E1 | Close to prediction | Old adapter operator-only 20,980/s uniform, 21,927/s repeated pairs; with validator 12,547/s and 20,385/s |
+| E2 | (a) refuted, (b) and (c) confirmed | Uniform 18,336 → 37,344 → 70,692 → 105,427/s at L = 1, 2, 4, 6 (3.86× at L=4); repeated pairs 3.55× at L=4; L=1 is 0.87× E1; p99 L4/L1 1.10× |
+| E3 | Confirmed at 2,000–8,000/s, refuted at 12,000/s | Inline close p99 32–34 ms; engine 0.3–2.4 ms up to 8,000/s, ~70 ms at 12,000/s |
+| E4 | Confirmed | Highest sustainable grid rate 42,000/s at L=4, 31,000/s at L=6; failures follow settlement backpressure |
+| E9 | Confirmed | Signature work 86.2% (L=1) and 90.7% (L=4); largest shared symbol `malloc` 0.32% |
+| E10 | Confirmed by the test; only (4, 2) is validator-limited | (4, 2): 72,976/s approval, 58,562/s through the final close, 70 closes backlog |
+| E8 | Projection | ≈ 57 lane cores, or ≈ 97 cores of total process CPU, for 1M approvals/s |
+
+Deviations: 400,000-payment traces instead of 1M, to fit the harness time limit (recorded before any run); the engine run cap raised to 120 s for E4, because deferred validation runs inside shutdown (E4 L4's first attempt stopped in warmup at 60 s with no records); E4 rates ran in ascending order within each repetition; the old adapter uses `Immediate` while the engine uses `DeferredTwoEpochs` (identical decisions on every compared trace).
+
+Risks: shared VM noise (E3 at 12,000/s, E4's non-monotonic L=4 curve); single profile per lane count; the causes of E2a's 13% gap and of E4's 35,000/s failures are unmeasured; settlement is a single thread and is the next bottleneck.
+
+Recommended next increment: Operator Phase 3, PR 8: `docs/operator-report.md` and status-report material, then stop for the owner's Phase 3 review.
 
 ## Previous Increment (operator Phase 2, PR 5)
 
@@ -537,6 +497,19 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
 - With grouped verification a group containing one bad signature is verified twice, so an attacker who can inject bad signatures removes the gain.
 - Grouping was measured on a closed loop. Under open-loop arrival a group also waits to fill, which adds latency at low load unless a timeout is added.
 
+## Operator PR 7: fixed-rate saturation and profiling tooling
+
+- Added `fixed_rates` to saturation configs. The default empty list keeps the existing screening and bisection path; fixed rates preserve calibration, size the stream from the maximum configured rate and confirmed duration, skip screening/bisection, and run the configured rates in the same shuffled order as the search path. `bench/e3-inline-close.toml` validates with the saturation loader.
+- Added opt-in measured closed-loop perf FIFO control and `scripts/profile_engine.sh`. Perf sampling starts immediately before submission and stops after engine shutdown. The script checks perf capabilities, saves/restores both sysctls, and writes reports under the requested output directory while keeping `perf.data` under `/home/ubuntu/perf-data`.
+- Config-validation tests passed for `bench/e1-baseline.toml` with the finite loader; `bench/e3-inline-close.toml` with the saturation loader; and `bench/e2-scaling-repeated-pairs.toml`, `bench/e2-scaling-uniform.toml`, `bench/e3-engine.toml`, `bench/e9-profile-L1.toml`, `bench/e9-profile-L4.toml`, and `bench/e10-validators.toml` with the engine loader. The associated configured scenarios also loaded. Finite validation enforces `0 < max_run_seconds <= 60`; E1 uses 60 seconds.
+- `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` passed. The default parallel `cargo test -p payments-bench` command failed twice in the timing-sensitive `saturation::tests::a_light_load_is_sustainable_and_an_overload_is_not` test: queue-slope confidence bounds exceeded the configured tolerance. The test passed in isolation, and `cargo test -p payments-bench -- --test-threads=1` passed all 26 tests.
+- `cargo run --release -p payments-bench --bin saturation -- bench/m1b-smoke.toml /tmp/pr7-sat-smoke` completed and wrote 32 points. `cargo run --release -p payments-bench --bin engine -- bench/engine-smoke.toml /tmp/pr7-engine-smoke` wrote four valid records (closed L=2/V=1: 9,897 accepted; closed L=2/V=0: 9,897; open L=1/V=0: 792; closed L=1/V=0: 9,897).
+- Immediate/deferred `smoke` comparisons on the 400K uniform scenario both accepted 395,985 and rejected 4,015 (duplicate 1,339; out-of-order 1,338; insufficient funds 1,338). On the 400K repeated-pairs scenario both accepted 395,978 and rejected 4,022 (duplicate 1,341; out-of-order 1,341; insufficient funds 1,340). Each pair had matching final hashes and passing invariants.
+- Perf is version 6.8.12 and supports `--control` and `-D -1`. The first FIFO smoke exposed a NUL-prefixed `\0ack` response on disable; the acknowledgement parser now accepts NUL padding. The rerun succeeded with one valid engine record and non-empty reports: `/tmp/pr7-profile-smoke/perf-symbols.txt` (29,358 bytes) and `/tmp/pr7-profile-smoke/perf-dso.txt` (447 bytes). Raw data: `/home/ubuntu/perf-data/pr7-profile-engine-smoke.data`. Sysctls were restored to `kernel.perf_event_paranoid=4` and `kernel.kptr_restrict=1`.
+- 400K closed L=1 deferred-uniform timing check (`target/release/engine /tmp/pr7-e9-L1-uniform.toml /home/ubuntu/pr7-l1-run`, no timeout): valid, 395,985 accepted, `wall_seconds` 22.76, `settled_elapsed_seconds` (the value checked against the 60 s limit) 37.26, peak RSS 0.95 GiB. Request preparation before timing took about 70 s of the 1 min 49 s process. The 60 s bound has about 23 s margin at the slowest engine configuration.
+- At the initial PR 7 validation gate, no E1–E10 experiment configuration had been run. The bounded smoke checks above and the one guarded L=1 timing attempt were the only scenario runs.
+- E4 L4 stopped at `warmup 0 hit limit: time_limit` after 608.79 s with no records. Open-loop `execution_seconds` includes `worker.join()`, so deferred epoch-ordered validation of the whole offered trace runs inside shutdown: 63,000/s × 25 s is 1.575M payments (about 1,575 closes), requiring roughly 50 s at 30k rows/s beyond the measurement window. The fix raises only the engine harness run cap to 120 s; finite/saturation stay at 60 s, and measurement windows and memory/swap watchdogs are unchanged.
+
 ## Recommended Next Increment
 
-Operator Phase 2, PR 6: drivers, pinning, and benchmark runs.
+Operator Phase 3, PR 8: write-up (`docs/operator-report.md`), then the Phase 3 review stop.
