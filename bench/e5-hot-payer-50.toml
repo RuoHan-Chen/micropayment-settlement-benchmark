@@ -1,0 +1,18 @@
+# Operator PR 9, E5: hot payer at 50% share, closed loop, operator mode.
+name = "e5-hot-payer-50"
+scenario = "../scenarios/e5-hot-payer-50-400k-deferred.toml"
+driver = "closed"
+runs = [
+  { lanes = 1, validator = "deferred" },
+  { lanes = 4, validator = "deferred" },
+  { lanes = 6, validator = "deferred" },
+]
+repetitions = 5
+warmup = 1
+seed_check = true
+queue_capacity = 256
+
+[limits]
+max_rss_gib = 12.0
+max_run_seconds = 60.0
+rss_sample_interval_ms = 100
