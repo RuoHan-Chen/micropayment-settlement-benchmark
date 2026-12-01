@@ -45,7 +45,7 @@ truncated `epoch_handoff_ms` was
 `epoch_credits_ms` was
 `[15.837915, 27.330782, 40.33156, 52.79081, 65.556302, 79.419471,
 92.337626, 105.308227]`. CSV contained the lane wait field and omitted both
-epoch arrays. These debug-smoke values are correctness evidence, not
+epoch arrays. These smoke values are correctness evidence, not
 performance measurements.
 
 Deviation: the first format check required `cargo fmt --all`; the first clippy
