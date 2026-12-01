@@ -12,7 +12,7 @@ Per-experiment notes, with predictions, intervals and explanations, are in `docs
 
 ## One-paragraph summary
 
-The Bajillion paper says the operator is the bottleneck and must "parallelize up to the number of senders", but publishes no measurement. We built an operator engine that gives each sender to exactly one lane (thread), moved epoch closing to a separate settlement thread and validation to its own stage, and checked every run against a reference ledger. Approval throughput rose almost in step with lanes: 18,336/s at one lane to 105,427/s at six (5.75×) on uniform traffic, with flat closed-loop p99 and no shared hot spot in the profile; signature cryptography is 86–91% of CPU. Moving the close off the approval thread removes the old operator's ~34 ms p99 floor at 2,000–8,000 payments/s. The costs: one lane is 13% slower than the old single-thread operator, a single settlement thread starts to fall behind at four or more lanes, validation needs its own cores at about 30,000 rows/s each, and at high load on this shared VM tail latency is erratic. Under scheduled load, four lanes sustain 42,000 payments/s and six lanes 31,000/s within a 10 ms p99, both limited by the settlement thread.
+The Bajillion paper says the operator is the bottleneck and must "parallelize up to the number of senders", but publishes no measurement. We built an operator engine that gives each sender to exactly one lane (thread), moved epoch closing to a separate settlement thread and validation to its own stage, and checked every run against a reference ledger. Approval throughput rose almost in step with lanes: 18,336/s at one lane to 105,427/s at six (5.75×) on uniform traffic, with flat closed-loop p99 and no shared hot spot in the profile; signature cryptography is 86–91% of CPU. Moving the close off the approval thread removes the old operator's ~34 ms p99 floor at 2,000–8,000 payments/s. The costs: one lane is 13% slower than the old single-thread operator, a single settlement thread starts to fall behind at four or more lanes, validation needs its own cores at about 30,000 rows/s each, and at high load on this shared VM tail latency is erratic. Under scheduled load, four lanes sustain 42,000 payments/s within a 10 ms p99; neither four nor six lanes sustains much above 40,000–50,000/s, because the single settlement thread falls behind.
 
 ## Findings
 
@@ -58,7 +58,7 @@ The old adapter assembles and checks each 1,000-payment close on the approval th
 | 4 | 42,000/s (5/5 runs pass) | 59% | 49,000/s: 1/5 |
 | 6 | 31,000/s (4/5) | 29% | 52,000/s: 3/5 |
 
-Failing runs coincide with settlement backpressure: lanes wait at the epoch boundary for credits from the single settlement thread, and arrivals queue behind them. That is why six lanes sustain no more than four. The L=4 curve is not monotonic (35,000/s fails 0/5 while 42,000/s passes 5/5); its cause is not identified, and rates ran in ascending order within each repetition, so time-correlated VM noise cannot be ruled out.
+Failing runs coincide with settlement backpressure: lanes wait at the epoch boundary for credits from the single settlement thread, and arrivals queue behind them. At a given offered rate the epoch rate is the same for any lane count, so the one settlement thread limits both. Six lanes are not worse than four: their grid had no point between 31,000/s and 52,000/s, and at comparable rates they pass more often (3/5 at 52,000/s against 1/5 for four lanes at 49,000/s; 2/5 against 0/5 at 63,000/s). The L=4 curve is not monotonic (35,000/s fails 0/5 while 42,000/s passes 5/5); its cause is not identified, and rates ran in ascending order within each repetition, so time-correlated VM noise cannot be ruled out.
 
 ### 5. Validation needs its own cores (E10)
 
@@ -89,7 +89,7 @@ At the measured 17,673 approvals/s per lane (E2, L=4), 1,000,000 approvals/s nee
 | E2b | Four lanes ≥ 3× one lane | Confirmed (3.86× uniform, 3.55× repeated pairs) |
 | E2c | p99 at four lanes ≤ 2× one lane | Confirmed (1.10×) |
 | E3 | Engine ≤ 10 ms p99 wherever inline > 10 ms | Confirmed at 2,000–8,000/s; refuted at 12,000/s |
-| E4 | A sustainable rate exists at L=4 and L=6 | Confirmed: 42,000/s (L=4), 31,000/s (L=6) |
+| E4 | A sustainable rate exists at L=4 and L=6 | Confirmed: 42,000/s (L=4), 31,000/s (L=6, the highest grid point below its 52,000/s near-miss) |
 | E9 | Signature work largest; no shared symbol > 5% | Confirmed (90.7%; max 0.32%) |
 | E10 | Throughput capped near V × 32,000 | Confirmed by the test; only (4, 2) is validator-limited |
 | E8 | Projection | ≈ 57 lane cores / ≈ 97 total cores |
