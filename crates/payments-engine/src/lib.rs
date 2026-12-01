@@ -21,6 +21,7 @@ use std::{
         Arc, Mutex,
     },
     thread::{self, JoinHandle},
+    time::Instant,
 };
 
 pub use bajillion::{BajillionAuthorizer, BajillionClose, BajillionSettler, BajillionValidator};
@@ -89,6 +90,10 @@ pub trait CloseValidator<C>: Send + Sync + 'static {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineReport {
     pub balances: Vec<u64>,
+    /// Payment submissions processed by each lane, including rejected submissions.
+    pub lane_payments: Vec<u64>,
+    /// Nanoseconds spent processing submissions per lane, excluding queue and credit waits.
+    pub lane_busy_ns: Vec<u64>,
     pub verified: u64,
     pub acknowledged: u64,
     pub faults: u64,
@@ -208,6 +213,8 @@ enum SettlementMessage<H> {
 
 struct LaneSummary {
     balances: Vec<u64>,
+    lane_payments: u64,
+    lane_busy_ns: u64,
     debits: HashMap<usize, u128>,
     verified: u64,
     acknowledged: u64,
@@ -609,6 +616,14 @@ where
             .iter()
             .map(|summary| summary.backpressure_events)
             .sum();
+        let lane_payments = lane_summaries
+            .iter()
+            .map(|summary| summary.lane_payments)
+            .collect();
+        let lane_busy_ns = lane_summaries
+            .iter()
+            .map(|summary| summary.lane_busy_ns)
+            .collect();
         let balances = if scenario.spend_rule == SpendRule::Immediate {
             lane_summaries
                 .into_iter()
@@ -653,6 +668,8 @@ where
         Ok((
             EngineReport {
                 balances,
+                lane_payments,
+                lane_busy_ns,
                 verified,
                 acknowledged,
                 faults,
@@ -699,6 +716,8 @@ fn lane_loop<A: Authorizer>(
     let mut acknowledged = 0_u64;
     let mut faults = 0_u64;
     let mut backpressure_events = 0_u64;
+    let mut lane_payments = 0_u64;
+    let mut lane_busy_ns = 0_u64;
 
     loop {
         let message = receiver
@@ -706,6 +725,8 @@ fn lane_loop<A: Authorizer>(
             .map_err(|_| EngineError::LaneMessageClosed(lane))?;
         match message {
             LaneMessage::Submit { payment, request } => {
+                lane_payments += 1;
+                let busy_started = Instant::now();
                 let sender = if payment.payer < scenario.accounts {
                     sender_states.entry(payment.payer).or_default()
                 } else {
@@ -742,6 +763,8 @@ fn lane_loop<A: Authorizer>(
                     let Some(prepared) = prepared_admission.take() else {
                         faults += 1;
                         sink.record(payment.id, Decision::Rejected(Reason::Malformed));
+                        lane_busy_ns =
+                            lane_busy_ns.saturating_add(busy_started.elapsed().as_nanos() as u64);
                         continue;
                     };
                     admission.commit_prepared_with_balance_book(prepared, &mut balances);
@@ -766,6 +789,8 @@ fn lane_loop<A: Authorizer>(
                     acknowledged += 1;
                 }
                 sink.record(payment.id, decision);
+                lane_busy_ns =
+                    lane_busy_ns.saturating_add(busy_started.elapsed().as_nanos() as u64);
             }
             LaneMessage::EndEpoch(marker) => {
                 if marker != epoch {
@@ -851,6 +876,8 @@ fn lane_loop<A: Authorizer>(
                     .map_err(|_| EngineError::SettlementUnavailable)?;
                 return Ok(LaneSummary {
                     balances: balances.balances().to_vec(),
+                    lane_payments,
+                    lane_busy_ns,
                     debits,
                     verified,
                     acknowledged,

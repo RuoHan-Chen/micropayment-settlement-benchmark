@@ -2,7 +2,7 @@
 
 ## Current State
 
-- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed; PRs 1–6 (#22–#27) and the paper reference (#28) were merged to `main` on 2026-12-01; PR 7 (experiments) is open, PR 8 pre-authorized.
+- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed; PRs 1–6 (#22–#27), the paper reference (#28), PR 7 (#29), and PR 8 (#30) are merged to `main`.
 - Repository setup: complete locally.
 - Implementation: Stages 00 through 08 complete.
 - Benchmark machine: the Linux cloud-agent VM (shared, Intel Xeon, 8 logical CPUs, 31 GiB RAM), by owner decision on 2026-11-29. An Apple M4 rerun is optional.
@@ -10,19 +10,50 @@
 
 ## Active Increment
 
-**Operator Phase 3, PR 8: write-up**
+**Operator Phase 4, PR 9: hot-payer workload and E5 metrics**
 
-Status: Complete, pending owner review (stacked on PR 7, #29). Phase 3 complete; stop for the owner's Phase 3 review before Phase 4.
+Status: Implementation complete; local verification and clean-tree harness smokes in progress on `devin/operator-pr9-hot-payer`. The six owner-authored E5 scenario/config files were committed unchanged as `7ca6a1a`.
 
-Scope: new `docs/operator-report.md`, the class-facing summary of PR 7: findings E1–E4 and E8–E10 with figures, a predictions scorecard, trade-offs, caveats, and status-report material following the design's mapping table. Every number is copied from `results/linux-smoke/operator/analysis/summary.json` or the PR 7 results notes. Existing reports (`docs/report.md`, `docs/class-report.md`, `docs/protocol-comparison.md`, `docs/review.md`) are untouched. No code, record or figure changed.
+Scope: add `Workload::HotPayer` with matching validation and deterministic generation, test hot-payer ledger/replay invariants and share, expose per-lane submission counts and processing time in `EngineReport` and engine records, and validate the three E5 configs. Existing workloads must retain byte-identical traces. No E5 engine experiment is authorized in this increment.
+
+Assumptions: `hot_share_ppm` selects the hot-payer branch, while uniform fallback may also select a hot payer; the 100K share test uses one hot payer among 10,000 accounts so that fallback contribution is negligible. Lane busy time measures submission processing and excludes lane-queue receive and credit-delivery waits.
+
+Verification commands and results:
+
+```sh
+cargo fmt --all --check  # passed
+cargo clippy --workspace --all-targets -- -D warnings  # passed
+cargo test --workspace -- --test-threads=1  # passed: 105 tests, 0 failed on final run
+cargo run --release -p payments-core --bin smoke -- scenarios/smoke.toml  # 96 accepted, 4 rejected; invariants passed
+cargo run --release -p payments-core --bin smoke -- scenarios/m0-uniform-10k.toml  # 9,908 accepted, 92 rejected; invariants passed
+cargo run --release -p payments-core --bin replay -- scenarios/m0-uniform-10k.toml --batch-size 100  # all 3 strategies matched
+cargo run --release -p payments-core --bin replay -- scenarios/m0-repeated-pairs-10k.toml --batch-size 100  # all 3 strategies matched
+cargo run --release -p payments-core --bin smoke -- scenarios/e5-hot-payer-50-400k-deferred.toml  # 396,018 accepted, 3,982 rejected; invariants passed
+python3 scripts/build_report.py results/linux-smoke /tmp/pr9-report-out  # 574 claims written
+```
+
+The first workspace run exposed the zero-payment replay property failure; the
+same minimized case was reproduced on `origin/main` at `09c3506`, so it
+predates PR 9. The generated Proptest regression file was removed rather than
+committed. A subsequent workspace run hit the timing-sensitive saturation
+test once; it passed in isolation and in the final full-workspace run (105
+tests passed). No test was changed to suppress either failure. Release finite
+and engine harness smokes remain pending until after the implementation commit
+so their records are produced from a clean worktree.
+
+Recommended next increment: after the PR 9 implementation gate, run the E5 experiment and analyze the results under a separate owner handoff.
+
+### Operator Phase 3, PR 8: write-up
+
+Status: Complete, merged with PR 7 (#29) as PR #30.
+
+Scope: `docs/operator-report.md`, the class-facing summary of PR 7 findings E1–E4 and E8–E10 with figures, a predictions scorecard, trade-offs, caveats, and status-report material. Every number is copied from `results/linux-smoke/operator/analysis/summary.json` or the PR 7 results notes. Existing reports (`docs/report.md`, `docs/class-report.md`, `docs/protocol-comparison.md`, `docs/review.md`) are untouched.
 
 Verification: every figure link in the report resolves to a file under `results/linux-smoke/operator/analysis/`; `git diff --check` passed.
 
-Recommended next increment: owner review of Phase 3 (PRs #29 and this one); then Phase 4, PR 9 (hot-payer workload and E5).
-
 ### Operator Phase 3, PR 7: experiments
 
-Status: Complete, pending owner review. Stop at the gate; PR 8 (write-up) is pre-authorized by the owner ("do 7&8").
+Status: Complete, merged as PR #29.
 
 Scope: predictions committed first (`docs/evidence/operator/pr7-predictions.md`, commits `112daea` and `3d840de`, before any run), then E1, E2, E3, E4, E9, E10 runs and the E8 projection, one analysis script, figures and one results note per experiment (`docs/evidence/operator/e*.md`). Harness additions: saturation `fixed_rates`, perf FIFO control around the closed-loop timed region (`scripts/profile_engine.sh`), engine-only 120 s run cap. No existing report, record or figure was rewritten.
 
@@ -58,7 +89,7 @@ Deviations: 400,000-payment traces instead of 1M, to fit the harness time limit 
 
 Risks: shared VM noise (E3 at 12,000/s, E4's non-monotonic L=4 curve); single profile per lane count; the causes of E2a's 13% gap and of E4's 35,000/s failures are unmeasured; settlement is a single thread and is the next bottleneck.
 
-Recommended next increment: Operator Phase 3, PR 8: `docs/operator-report.md` and status-report material, then stop for the owner's Phase 3 review.
+Recommended next increment at the time: Operator Phase 3, PR 8: `docs/operator-report.md` and status-report material.
 
 ## Previous Increment (operator Phase 2, PR 5)
 
