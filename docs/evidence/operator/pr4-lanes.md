@@ -97,3 +97,17 @@ uses public account keys from the same `Client` account list. The legacy
 `BajillionPartial` adapter applies the same check. Mismatches have a dedicated
 `request_mismatch` reason; amount, payee, and payer mismatch tests assert
 rejection, and the amount mismatch test asserts balances are unchanged.
+
+Admission now prepares its balance transfer and next sequence without
+committing them. The authorizer admits and countersigns before the lane or
+adapter commits; if the authorizer rejects after preparation, the payment is
+rejected with balances and sequence unchanged, and the lane records a fault.
+The regression test rejects the first prepared payment, then accepts a second
+payment at the same sequence to prove the sequence was not advanced.
+
+Reviewer-fix verification:
+
+- `cargo test -p payments-engine -p payments-commonware`: passed (10 engine
+  unit tests, 8 commonware unit tests, and 3 commonware integration tests).
+- `cargo fmt --all --check`: passed.
+- `cargo clippy --workspace --all-targets -- -D warnings`: passed.

@@ -47,6 +47,33 @@ fn bajillion_authorizer(scenario: &Scenario) -> BajillionAuthorizer {
     BajillionAuthorizer::new(client.accounts().to_vec())
 }
 
+struct RejectFirstAuthorizer;
+
+impl Authorizer for RejectFirstAuthorizer {
+    type Request = ();
+    type SenderState = bool;
+
+    fn authorize(
+        &self,
+        _request: &Self::Request,
+        _payment: &payments_core::Payment,
+        _epoch: u64,
+        sender: &mut Self::SenderState,
+        admit: &mut dyn FnMut(&mut dyn FnMut() -> Result<(), Reason>) -> Decision,
+    ) -> Decision {
+        let mut authorize = || Ok(());
+        let decision = admit(&mut authorize);
+        if decision == Decision::Accepted && !*sender {
+            *sender = true;
+            Decision::Rejected(Reason::Malformed)
+        } else {
+            decision
+        }
+    }
+
+    fn roll_epoch(&self, _sender: &mut Self::SenderState) {}
+}
+
 fn reference(
     scenario: &Scenario,
 ) -> (
@@ -140,7 +167,7 @@ fn run_deferred(
             scenario: scenario.clone(),
             on_thread_start: None,
         },
-        bajillion_authorizer(&scenario),
+        bajillion_authorizer(scenario),
         sinks,
     )
     .unwrap();
@@ -407,7 +434,9 @@ fn signed_request_must_match_payment_fields() {
             outcome_sinks,
         )
         .unwrap();
-        engine.submit(payment.clone(), Some(request.clone())).unwrap();
+        engine
+            .submit(payment.clone(), Some(request.clone()))
+            .unwrap();
         let report = engine.shutdown().unwrap();
         assert_eq!(
             records.lock().unwrap().as_slice(),
@@ -446,13 +475,45 @@ fn missing_request_matches_bajillion_adapter_fault_accounting() {
     assert_eq!(report.acknowledged, 0);
     assert_eq!(report.faults, 1);
     assert_eq!(
-        report.balances[payment.payer as usize],
-        scenario.initial_balance - payment.amount
+        report.balances,
+        vec![scenario.initial_balance; scenario.accounts as usize]
     );
+}
+
+#[test]
+fn authorizer_rejection_does_not_commit_balance_or_sequence() {
+    let scenario = Scenario::new(0xdead, 2);
+    let first = TraceGenerator::new(&scenario).next().unwrap();
+    let mut second = first.clone();
+    second.id += 1;
+    let (outcome_sinks, records) = sinks(1);
+    let engine = Engine::new(
+        EngineConfig {
+            lanes: 1,
+            queue_capacity: 8,
+            scenario: scenario.clone(),
+            on_thread_start: None,
+        },
+        RejectFirstAuthorizer,
+        outcome_sinks,
+    )
+    .unwrap();
+    engine.submit(first.clone(), ()).unwrap();
+    engine.submit(second.clone(), ()).unwrap();
+    let report = engine.shutdown().unwrap();
+
     assert_eq!(
-        report.balances[payment.payee as usize],
-        scenario.initial_balance + payment.amount
+        records.lock().unwrap().as_slice(),
+        &[
+            (first.id, Decision::Rejected(Reason::Malformed)),
+            (second.id, Decision::Accepted),
+        ]
     );
+    let mut expected = vec![scenario.initial_balance; scenario.accounts as usize];
+    expected[first.payer as usize] -= first.amount;
+    expected[first.payee as usize] += first.amount;
+    assert_eq!(report.balances, expected);
+    assert_eq!(report.faults, 1);
 }
 
 #[test]

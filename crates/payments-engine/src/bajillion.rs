@@ -48,11 +48,11 @@ impl Authorizer for BajillionAuthorizer {
         payment: &Payment,
         epoch: u64,
         sender: &mut Self::SenderState,
-        admit: &mut dyn FnMut(&mut dyn FnMut() -> bool) -> Decision,
+        admit: &mut dyn FnMut(&mut dyn FnMut() -> Result<(), Reason>) -> Decision,
     ) -> Decision {
         let Some(request) = request.as_ref() else {
             let decision = {
-                let mut unverified = || true;
+                let mut unverified = || Ok(());
                 admit(&mut unverified)
             };
             return if decision == Decision::Accepted {
@@ -63,28 +63,28 @@ impl Authorizer for BajillionAuthorizer {
         };
 
         let mut verified = None;
-        let mut request_mismatch = false;
         let decision = {
             let mut verify = || {
-                verified = verify_request(request, &self.namespace, FIRST_EPOCH + epoch);
-                if verified.is_none() {
-                    return false;
-                }
-                let matches = self
+                let Some(request_verified) =
+                    verify_request(request, &self.namespace, FIRST_EPOCH + epoch)
+                else {
+                    return Err(Reason::InvalidSignature);
+                };
+                let Some((payer, payee)) = self
                     .accounts
                     .get(payment.payer as usize)
                     .zip(self.accounts.get(payment.payee as usize))
-                    .is_some_and(|(payer, payee)| {
-                        request_matches(request, payer, payee, payment.amount)
-                    });
-                request_mismatch = !matches;
-                matches
+                else {
+                    return Err(Reason::Malformed);
+                };
+                if !request_matches(request, payer, payee, payment.amount) {
+                    return Err(Reason::RequestMismatch);
+                }
+                verified = Some(request_verified);
+                Ok(())
             };
             admit(&mut verify)
         };
-        if request_mismatch {
-            return Decision::Rejected(Reason::RequestMismatch);
-        }
         if decision != Decision::Accepted {
             return decision;
         }
