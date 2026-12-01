@@ -321,6 +321,17 @@ def e8(root, summary, scaling):
                      "median_rate_per_lane_L4": lane_rate}
 
 
+def json_safe(value):
+    """Replace a censored (infinite) median with the string "censored"; strict JSON has no Infinity."""
+    if isinstance(value, float) and value == float("inf"):
+        return "censored"
+    if isinstance(value, dict):
+        return {key: json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_safe(item) for item in value]
+    return value
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
@@ -334,8 +345,9 @@ def main():
     e8(root, summary, scaling)
     e9(root, output, summary)
     e10(root, output, summary)
-    (output / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True, default=str) + "\n")
-    print(json.dumps(summary, indent=2, sort_keys=True, default=str))
+    text = json.dumps(json_safe(summary), indent=2, sort_keys=True, default=str, allow_nan=False)
+    (output / "summary.json").write_text(text + "\n")
+    print(text)
 
 
 if __name__ == "__main__":

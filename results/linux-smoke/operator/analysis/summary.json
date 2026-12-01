@@ -229,13 +229,13 @@
           "sustainable": true
         },
         "49000.0": {
-          "median_p99_ms": Infinity,
+          "median_p99_ms": "censored",
           "passes": 1,
           "runs": 5,
           "sustainable": false
         },
         "56000.0": {
-          "median_p99_ms": Infinity,
+          "median_p99_ms": "censored",
           "passes": 0,
           "runs": 5,
           "sustainable": false
