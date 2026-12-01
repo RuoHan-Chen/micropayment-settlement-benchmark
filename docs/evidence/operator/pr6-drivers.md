@@ -27,4 +27,12 @@ reported `EngineReport.valid = true`. The open point passed correctness, p99,
 final-queue, and queue-slope checks. Closed-loop p99 is descriptive only; the
 10 ms Amendment 1 threshold applies to open-loop points.
 
+Closed-loop service latency is measured from enqueue return to outcome;
+`submit_wait_ns_total` separately records time spent inside bounded submit
+calls. `settled_elapsed_seconds` includes shutdown, final close assembly, and
+validation, and `settled_throughput` is accepted payments divided by that
+elapsed time. Both closed-loop rates are finite-completion measurements, never
+sustainable-throughput claims. Open-loop latency remains measured from
+scheduled arrival.
+
 No PR 7 experiments were run and no results were written under `results/`.

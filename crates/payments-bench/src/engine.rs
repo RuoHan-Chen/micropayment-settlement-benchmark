@@ -482,6 +482,7 @@ pub struct EngineRecord {
     pub throughput_kind: &'static str,
     pub settled_elapsed_seconds: Option<f64>,
     pub settled_throughput: Option<f64>,
+    pub submit_wait_ns_total: u64,
     pub latency_p50_ms: Option<f64>,
     pub latency_p95_ms: Option<f64>,
     pub latency_p99_ms: Option<f64>,
@@ -598,13 +599,8 @@ fn reference_balances(scenario: &Scenario, payments: &[Payment], count: usize) -
     ledger.balances().to_vec()
 }
 
-#[derive(Clone, Copy)]
-struct StartTime {
-    position: usize,
-    at: Instant,
-}
-
-type StartQueues = Arc<Vec<Mutex<VecDeque<StartTime>>>>;
+type StartQueues = Arc<Vec<Mutex<VecDeque<usize>>>>;
+type StartTimes = Arc<Mutex<Vec<Option<Instant>>>>;
 
 struct TimedOutcome {
     id: u64,
@@ -632,22 +628,23 @@ impl OutcomeSink for TimedSink {
             .and_then(|mut starts| starts.pop_front());
         let _ = self.sender.send(TimedOutcome {
             id: payment_id,
-            position: start.map(|start| start.position),
+            position: start,
             decision,
             completed_at,
-            latency_ns: start
-                .map(|start| completed_at.saturating_duration_since(start.at).as_nanos() as u64),
+            latency_ns: None,
         });
     }
 }
 
 fn timed_sinks(
     lanes: usize,
+    positions: usize,
     completed: Arc<AtomicU64>,
 ) -> (
     Vec<Box<dyn OutcomeSink>>,
     Receiver<TimedOutcome>,
     StartQueues,
+    StartTimes,
 ) {
     let (sender, receiver) = mpsc::channel();
     let starts = Arc::new(
@@ -655,6 +652,7 @@ fn timed_sinks(
             .map(|_| Mutex::new(VecDeque::new()))
             .collect::<Vec<_>>(),
     );
+    let start_times = Arc::new(Mutex::new(vec![None; positions]));
     let sinks = (0..lanes)
         .map(|lane| {
             Box::new(TimedSink {
@@ -665,7 +663,7 @@ fn timed_sinks(
             }) as Box<dyn OutcomeSink>
         })
         .collect();
-    (sinks, receiver, starts)
+    (sinks, receiver, starts, start_times)
 }
 
 fn routed_lane(payer: u32, accounts: u32, lanes: usize) -> usize {
@@ -682,12 +680,41 @@ fn record_start(
     accounts: u32,
     lanes: usize,
     position: usize,
-    at: Instant,
+    at: Option<Instant>,
+    start_times: &StartTimes,
 ) {
+    if let Some(at) = at {
+        record_start_time(start_times, position, at);
+    }
     if let Some(queue) = starts.get(routed_lane(payer, accounts, lanes)) {
         if let Ok(mut queue) = queue.lock() {
-            queue.push_back(StartTime { position, at });
+            queue.push_back(position);
         }
+    }
+}
+
+fn record_start_time(start_times: &StartTimes, position: usize, at: Instant) {
+    if let Ok(mut start_times) = start_times.lock() {
+        if let Some(start_time) = start_times.get_mut(position) {
+            *start_time = Some(at);
+        }
+    }
+}
+
+fn assign_latencies(outcomes: &mut [TimedOutcome], start_times: &StartTimes) {
+    let Ok(start_times) = start_times.lock() else {
+        return;
+    };
+    for outcome in outcomes {
+        outcome.latency_ns = outcome
+            .position
+            .and_then(|position| start_times.get(position).copied().flatten())
+            .map(|at| {
+                outcome
+                    .completed_at
+                    .saturating_duration_since(at)
+                    .as_nanos() as u64
+            });
     }
 }
 
@@ -777,6 +804,7 @@ struct ClosedOutput {
     expected_outcomes: usize,
     execution_seconds: f64,
     cpu_seconds: f64,
+    submit_wait_ns_total: u64,
     limit_reason: Option<&'static str>,
 }
 
@@ -791,7 +819,9 @@ fn run_closed(
     requests: Vec<Option<Box<SignedRequest>>>,
 ) -> Result<ClosedOutput, String> {
     let completed = Arc::new(AtomicU64::new(0));
-    let (sinks, receiver, starts) = timed_sinks(run.lanes, completed);
+    let (sinks, receiver, starts, start_times) =
+        timed_sinks(run.lanes, payments.len(), completed);
+    let worker_start_times = Arc::clone(&start_times);
     let worker = thread::spawn(move || {
         pinning.apply_driver();
         let engine = create_engine(scenario.clone(), &run, queue_capacity, &pinning, sinks)?;
@@ -800,24 +830,33 @@ fn run_closed(
         let mut first_submit = None;
         let mut next_epoch = 0;
         let mut submitted_count = 0;
+        let mut submit_wait_ns_total = 0u64;
         let mut limit_reason = driver_limit_reason(&watchdog, start, max_run);
         for (position, (payment, request)) in payments.iter().zip(requests).enumerate() {
             if limit_reason.is_some() {
                 break;
             }
-            let submitted = Instant::now();
-            first_submit.get_or_insert(submitted);
+            let submit_started = Instant::now();
+            first_submit.get_or_insert(submit_started);
             record_start(
                 &starts,
                 payment.payer,
                 scenario.accounts,
                 run.lanes,
                 position,
-                submitted,
+                None,
+                &worker_start_times,
             );
             engine
                 .submit(payment.clone(), request.map(|request| *request))
                 .map_err(|error| error.to_string())?;
+            let submit_returned = Instant::now();
+            submit_wait_ns_total = submit_wait_ns_total.saturating_add(
+                submit_returned
+                    .saturating_duration_since(submit_started)
+                    .as_nanos() as u64,
+            );
+            record_start_time(&worker_start_times, position, submit_returned);
             submitted_count = position + 1;
             mark_boundary(&engine, &scenario, position, &mut next_epoch)?;
             if position.is_multiple_of(SAFETY_CHECK_INTERVAL) {
@@ -832,6 +871,7 @@ fn run_closed(
             submitted_count,
             start.elapsed().as_secs_f64(),
             process_cpu_seconds() - cpu_start,
+            submit_wait_ns_total,
             limit_reason,
         ))
     });
@@ -841,12 +881,14 @@ fn run_closed(
         expected_outcomes,
         execution_seconds,
         cpu_seconds,
+        submit_wait_ns_total,
         limit_reason,
     ) = worker
         .join()
         .map_err(|_| "closed-loop driver thread panicked".to_string())??;
     let mut outcomes = receiver.into_iter().collect::<Vec<_>>();
     outcomes.sort_by_key(|outcome| outcome.position.unwrap_or(usize::MAX));
+    assign_latencies(&mut outcomes, &start_times);
     Ok(ClosedOutput {
         report,
         outcomes,
@@ -854,6 +896,7 @@ fn run_closed(
         expected_outcomes,
         execution_seconds,
         cpu_seconds,
+        submit_wait_ns_total,
         limit_reason,
     })
 }
@@ -881,6 +924,7 @@ struct OpenOutput {
     wall_seconds: f64,
     execution_seconds: f64,
     cpu_seconds: f64,
+    submit_wait_ns_total: u64,
     limit_reason: Option<&'static str>,
 }
 
@@ -904,7 +948,8 @@ fn run_open(
     let lanes = run.lanes;
     let accounts = scenario.accounts;
     let completed = Arc::new(AtomicU64::new(0));
-    let (sinks, receiver, starts) = timed_sinks(lanes, Arc::clone(&completed));
+    let (sinks, receiver, starts, start_times) =
+        timed_sinks(lanes, offered_total, Arc::clone(&completed));
     let (message_sender, message_receiver) = mpsc::channel::<OpenMessage>();
     let (ready_sender, ready_receiver) = mpsc::channel::<Result<(), String>>();
     let worker_scenario = scenario.clone();
@@ -929,6 +974,7 @@ fn run_open(
         let cpu_start = process_cpu_seconds();
         let mut next_epoch = 0;
         let mut submitted_count = 0;
+        let mut submit_wait_ns_total = 0u64;
         while let Ok(message) = message_receiver.recv() {
             match message {
                 OpenMessage::Submit {
@@ -936,9 +982,16 @@ fn run_open(
                     payment,
                     request,
                 } => {
+                    let request = request.map(|request| *request);
+                    let submit_started = Instant::now();
                     engine
-                        .submit(payment, request.map(|request| *request))
+                        .submit(payment, request)
                         .map_err(|error| error.to_string())?;
+                    submit_wait_ns_total = submit_wait_ns_total.saturating_add(
+                        Instant::now()
+                            .saturating_duration_since(submit_started)
+                            .as_nanos() as u64,
+                    );
                     submitted_count = position + 1;
                     mark_boundary(&engine, &worker_scenario, position, &mut next_epoch)?;
                 }
@@ -947,7 +1000,11 @@ fn run_open(
         }
         finish_epochs(&engine, &worker_scenario, submitted_count, next_epoch)?;
         let report = engine.shutdown().map_err(|error| error.to_string())?;
-        Ok::<_, String>((report, process_cpu_seconds() - cpu_start))
+        Ok::<_, String>((
+            report,
+            process_cpu_seconds() - cpu_start,
+            submit_wait_ns_total,
+        ))
     });
     ready_receiver
         .recv()
@@ -981,7 +1038,8 @@ fn run_open(
                 accounts,
                 lanes,
                 next_position,
-                scheduled_at,
+                Some(scheduled_at),
+                &start_times,
             );
             message_sender
                 .send(OpenMessage::Submit {
@@ -1035,12 +1093,13 @@ fn run_open(
         .send(OpenMessage::Stop)
         .map_err(|_| "open-loop driver stopped before shutdown".to_string())?;
     drop(message_sender);
-    let (report, cpu_seconds) = worker
+    let (report, cpu_seconds, submit_wait_ns_total) = worker
         .join()
         .map_err(|_| "open-loop driver thread panicked".to_string())??;
     let execution_seconds = start.elapsed().as_secs_f64();
     let mut outcomes = receiver.into_iter().collect::<Vec<_>>();
     outcomes.sort_by_key(|outcome| outcome.position.unwrap_or(usize::MAX));
+    assign_latencies(&mut outcomes, &start_times);
     let accepted_in_window = outcomes
         .iter()
         .filter(|outcome| {
@@ -1071,6 +1130,7 @@ fn run_open(
         wall_seconds: execution_seconds,
         execution_seconds,
         cpu_seconds,
+        submit_wait_ns_total,
         limit_reason,
     })
 }
@@ -1257,6 +1317,7 @@ fn build_record(context: RecordContext<'_>, output: DriverOutput) -> EngineRecor
         settled_elapsed_seconds: (driver == DriverKind::Closed).then_some(output.execution_seconds),
         settled_throughput: (driver == DriverKind::Closed && output.execution_seconds > 0.0)
             .then_some(accepted as f64 / output.execution_seconds),
+        submit_wait_ns_total: output.submit_wait_ns_total,
         latency_p50_ms: percentile_ms(&latencies, 0.50),
         latency_p95_ms: percentile_ms(&latencies, 0.95),
         latency_p99_ms: percentile_ms(&latencies, 0.99),
@@ -1360,6 +1421,7 @@ struct DriverOutput {
     wall_seconds: f64,
     execution_seconds: f64,
     cpu_seconds: f64,
+    submit_wait_ns_total: u64,
     expected_outcomes: usize,
     open: Option<OpenMetrics>,
     limit_reason: Option<&'static str>,
@@ -1421,12 +1483,14 @@ fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error
                 .unwrap_or_default();
             let execution_seconds = output.execution_seconds;
             let cpu_seconds = output.cpu_seconds;
+            let submit_wait_ns_total = output.submit_wait_ns_total;
             DriverOutput {
                 report: output.report,
                 outcomes: output.outcomes,
                 wall_seconds,
                 execution_seconds,
                 cpu_seconds,
+                submit_wait_ns_total,
                 expected_outcomes: output.expected_outcomes,
                 open: None,
                 limit_reason: output.limit_reason,
@@ -1457,6 +1521,7 @@ fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error
             let report = output.report;
             let execution_seconds = output.execution_seconds;
             let cpu_seconds = output.cpu_seconds;
+            let submit_wait_ns_total = output.submit_wait_ns_total;
             let wall_seconds = output.wall_seconds;
             let expected_outcomes = output.offered_total;
             let outcomes = output.outcomes;
@@ -1466,6 +1531,7 @@ fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error
                 wall_seconds,
                 execution_seconds,
                 cpu_seconds,
+                submit_wait_ns_total,
                 expected_outcomes,
                 open: Some(open),
                 limit_reason: output.limit_reason,
@@ -1662,16 +1728,7 @@ final_queue_limit = 0.01
 
     #[test]
     fn timed_sink_correlates_duplicate_ids_in_lane_order() {
-        let starts = Arc::new(vec![Mutex::new(VecDeque::from([
-            StartTime {
-                position: 3,
-                at: Instant::now(),
-            },
-            StartTime {
-                position: 4,
-                at: Instant::now(),
-            },
-        ]))]);
+        let starts = Arc::new(vec![Mutex::new(VecDeque::from([3, 4]))]);
         let completed = Arc::new(AtomicU64::new(0));
         let (sender, receiver) = mpsc::channel();
         let mut sink = TimedSink {
@@ -1688,6 +1745,28 @@ final_queue_limit = 0.01
             .collect::<Vec<_>>();
         assert_eq!(positions, [3, 4]);
         assert_eq!(completed.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn service_latency_can_start_after_submit_returns() {
+        let starts = Arc::new(vec![Mutex::new(VecDeque::from([0]))]);
+        let start_times = Arc::new(Mutex::new(vec![None]));
+        let (sender, receiver) = mpsc::channel();
+        let mut sink = TimedSink {
+            lane: 0,
+            starts,
+            completed: Arc::new(AtomicU64::new(0)),
+            sender,
+        };
+        sink.record(7, Decision::Accepted);
+        let mut outcomes = receiver.try_iter().collect::<Vec<_>>();
+        let submit_returned = outcomes[0]
+            .completed_at
+            .checked_sub(Duration::from_millis(10))
+            .unwrap();
+        record_start_time(&start_times, 0, submit_returned);
+        assign_latencies(&mut outcomes, &start_times);
+        assert_eq!(outcomes[0].latency_ns, Some(10_000_000));
     }
 
     #[test]
