@@ -1,5 +1,6 @@
 use crate::ledger::{Decision, Reason};
 use crate::scenario::Scenario;
+use crate::spend::{BalanceBook, TransferError};
 use crate::trace::{verifying_keys, Payment};
 use ed25519_dalek::{Signature, VerifyingKey};
 use std::collections::HashSet;
@@ -8,9 +9,81 @@ use std::collections::HashSet;
 pub struct Admission {
     initial_balance: u64,
     pub(super) balances: Vec<u64>,
+    state: AdmissionState,
+    keys: Vec<VerifyingKey>,
+}
+
+/// Duplicate-id and sequence state shared by engines that keep balances separately.
+pub struct AdmissionState {
+    accounts: usize,
     next_seq: Vec<u64>,
     seen_ids: HashSet<u64>,
-    keys: Vec<VerifyingKey>,
+}
+
+trait TransferBook {
+    type Transfer;
+
+    fn prepare(
+        &self,
+        payer: usize,
+        payee: usize,
+        amount: u64,
+    ) -> Result<Self::Transfer, TransferError>;
+
+    fn commit(&mut self, transfer: Self::Transfer);
+}
+
+struct InlineBalances<'a> {
+    balances: &'a mut [u64],
+}
+
+impl TransferBook for InlineBalances<'_> {
+    type Transfer = (usize, usize, u64, u64);
+
+    fn prepare(
+        &self,
+        payer: usize,
+        payee: usize,
+        amount: u64,
+    ) -> Result<Self::Transfer, TransferError> {
+        let debited = self.balances[payer]
+            .checked_sub(amount)
+            .ok_or(TransferError::InsufficientFunds)?;
+        let credited = self.balances[payee]
+            .checked_add(amount)
+            .ok_or(TransferError::PayeeOverflow)?;
+        Ok((payer, payee, debited, credited))
+    }
+
+    fn commit(&mut self, (payer, payee, debited, credited): Self::Transfer) {
+        self.balances[payer] = debited;
+        self.balances[payee] = credited;
+    }
+}
+
+struct BookBalances<'a> {
+    balances: &'a mut BalanceBook,
+    epoch: Option<u64>,
+    payee_is_local: bool,
+}
+
+impl TransferBook for BookBalances<'_> {
+    type Transfer = crate::spend::Transfer;
+
+    fn prepare(
+        &self,
+        payer: usize,
+        payee: usize,
+        amount: u64,
+    ) -> Result<Self::Transfer, TransferError> {
+        self.balances
+            .prepare_lane_transfer(payer, payee, amount, self.payee_is_local)
+    }
+
+    fn commit(&mut self, transfer: Self::Transfer) {
+        self.balances
+            .commit_lane_transfer(transfer, self.epoch, self.payee_is_local);
+    }
 }
 
 impl Admission {
@@ -22,8 +95,7 @@ impl Admission {
         Self {
             initial_balance: scenario.initial_balance,
             balances: vec![scenario.initial_balance; accounts],
-            next_seq: vec![0; accounts],
-            seen_ids: HashSet::new(),
+            state: AdmissionState::new(scenario.accounts),
             keys: verifying_keys(scenario),
         }
     }
@@ -78,12 +150,63 @@ impl Admission {
     /// Like the strategies' admission, but the caller supplies the payer-authorization check.
     /// `authorized` runs at the position of the signature check and only for in-range accounts.
     pub fn admit_with(&mut self, payment: &Payment, authorized: impl FnOnce() -> bool) -> Decision {
+        let mut balances = InlineBalances {
+            balances: &mut self.balances,
+        };
+        self.state
+            .admit_with_transfer_book(payment, authorized, &mut balances)
+    }
+
+    /// Balances after every admitted payment.
+    pub fn balances(&self) -> &[u64] {
+        &self.balances
+    }
+
+    pub fn reset(&mut self) {
+        self.balances.fill(self.initial_balance);
+        self.state.reset();
+    }
+}
+
+impl AdmissionState {
+    pub fn new(accounts: u32) -> Self {
+        let accounts = accounts as usize;
+        Self {
+            accounts,
+            next_seq: vec![0; accounts],
+            seen_ids: HashSet::new(),
+        }
+    }
+
+    /// Admits a payment using the shared balance book while preserving the strategy check order.
+    pub fn admit_with_balance_book(
+        &mut self,
+        payment: &Payment,
+        authorized: impl FnOnce() -> bool,
+        balances: &mut BalanceBook,
+        epoch: Option<u64>,
+        payee_is_local: bool,
+    ) -> Decision {
+        let mut book = BookBalances {
+            balances,
+            epoch,
+            payee_is_local,
+        };
+        self.admit_with_transfer_book(payment, authorized, &mut book)
+    }
+
+    fn admit_with_transfer_book<B: TransferBook>(
+        &mut self,
+        payment: &Payment,
+        authorized: impl FnOnce() -> bool,
+        balances: &mut B,
+    ) -> Decision {
         if !self.seen_ids.insert(payment.id) {
             return Decision::Rejected(Reason::Duplicate);
         }
         let payer = payment.payer as usize;
         let payee = payment.payee as usize;
-        if payer >= self.balances.len() || payee >= self.balances.len() {
+        if payer >= self.accounts || payee >= self.accounts {
             return Decision::Rejected(Reason::Malformed);
         }
         if !authorized() {
@@ -95,28 +218,22 @@ impl Admission {
         if payment.seq != self.next_seq[payer] {
             return Decision::Rejected(Reason::OutOfOrder);
         }
-        let Some(debited) = self.balances[payer].checked_sub(payment.amount) else {
-            return Decision::Rejected(Reason::InsufficientFunds);
-        };
-        let Some(credited) = self.balances[payee].checked_add(payment.amount) else {
-            return Decision::Rejected(Reason::Malformed);
+        let transfer = match balances.prepare(payer, payee, payment.amount) {
+            Ok(transfer) => transfer,
+            Err(TransferError::InsufficientFunds) => {
+                return Decision::Rejected(Reason::InsufficientFunds)
+            }
+            Err(TransferError::PayeeOverflow) => return Decision::Rejected(Reason::Malformed),
         };
         let Some(next_seq) = self.next_seq[payer].checked_add(1) else {
             return Decision::Rejected(Reason::Malformed);
         };
-        self.balances[payer] = debited;
-        self.balances[payee] = credited;
+        balances.commit(transfer);
         self.next_seq[payer] = next_seq;
         Decision::Accepted
     }
 
-    /// Balances after every admitted payment.
-    pub fn balances(&self) -> &[u64] {
-        &self.balances
-    }
-
-    pub fn reset(&mut self) {
-        self.balances.fill(self.initial_balance);
+    fn reset(&mut self) {
         self.next_seq.fill(0);
         self.seen_ids.clear();
     }

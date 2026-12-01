@@ -6,6 +6,7 @@ use commonware_cryptography::{
     sha256::Digest,
     Sha256,
 };
+pub use payments_client::{FIRST_EPOCH, NAMESPACE_BYTES, OPERATOR_SEED};
 
 pub type Map = Amounts<PublicKey, u64>;
 pub type SenderState = State<PublicKey, Digest>;

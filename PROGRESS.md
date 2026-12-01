@@ -2,7 +2,7 @@
 
 ## Current State
 
-- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed; PR 1 was owner-approved as PR #22 (unmerged), PR 2 was owner-approved as PR #23 (unmerged), and PR 3 is active.
+- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed; PR 1 was owner-approved as PR #22 (unmerged), PR 2 was owner-approved as PR #23 (unmerged), PR 3 is open as #24, and PRs 4–6 were pre-authorized in sequence.
 - Repository setup: complete locally.
 - Implementation: Stages 00 through 08 complete.
 - Benchmark machine: the Linux cloud-agent VM (shared, Intel Xeon, 8 logical CPUs, 31 GiB RAM), by owner decision on 2026-11-29. An Apple M4 rerun is optional.
@@ -10,57 +10,81 @@
 
 ## Active Increment
 
-**Operator Phase 1, PR 3: client crate and shared approval logic**
+**Operator Phase 2, PR 4: sender-owned lanes**
 
-Status: Complete, pending owner review (PR open, stacked on PR #23)
+Status: Complete, pending owner review (PR open, stacked on PR #24)
 
-Scope: add `crates/payments-client` for sender key derivation, request
-preparation, acceptance recording, and epoch rollover; extract request
-verification, admission, and countersigning into
-`crates/payments-commonware/src/approval.rs`; and keep the adapter's results
-unchanged. No engine or lanes were started. Files: workspace `Cargo.toml` and
-`Cargo.lock`; `crates/payments-client/`; `crates/payments-commonware/`; this
+Scope: add `payments-engine` with bounded sender lanes, per-lane admission and
+authorizer state, the shared Bajillion approval path, and the deferred-credit
+handoff. Preserve the check order by extending core `AdmissionState` and
+`BalanceBook`; keep `Scenario::validate` unchanged and reject an initial total
+supply above `u64::MAX` in `Engine::new`. `Immediate` is supported only with
+one lane. PRs 4–6 were pre-authorized in sequence; PR 5 close/validator work
+and PR 6 drivers/benchmarking remain out of scope. Files: workspace
+`Cargo.toml`/`Cargo.lock`; `crates/payments-core/src/strategy/admission.rs`,
+`src/strategy/mod.rs`, and `src/spend.rs`; shared constants re-export in
+`crates/payments-commonware/src/approval.rs`; `crates/payments-engine/`; this
 checkpoint; `docs/designs/operator-decisions.md`; and
-`docs/evidence/operator/pr3-client.md`.
+`docs/evidence/operator/pr4-lanes.md`.
 
-- `BajillionPartial::new` now delegates request preparation and sender-state
-  tracking to `Client`. Rejected payments do not advance that sender's state.
-- `Client::roll_epoch` retains the adapter's existing active-senders-only
-  previous-root map behavior, including the empty-root fallback for inactive
-  senders.
-- `BajillionPartial::submit` calls the shared approval helpers, with request
-  verification kept inside `admit_with` and counters unchanged.
-- The pre-refactor golden guard covers smoke, uniform 10K, repeated-pairs 10K,
-  and hot-recipient 10K at batch sizes 100 and 1000.
-- Shared protocol constants live in `payments-client`; this placement is an
-  implementation inference, not owner-approved.
+- Deferred lane ownership keeps accepted credits in the source lane's epoch
+  outbox; the credits thread routes them at the beginning of epoch `e+2`.
+- Lanes check payee overflow at the normal check-order position using totals
+  they own; the engine supply bound makes overflow unreachable.
+- The engine reuses `verify_request` and `admit_and_countersign`; `payments-client`
+  remains a dev-dependency of the engine.
+- `Scenario::validate` was not changed. Out-of-range payers route to lane 0
+  and are rejected as malformed without indexing account state.
 
 Verification on the shared Linux cloud VM (Intel Xeon, 8 logical CPUs,
 31.3 GiB RAM), `rustc 1.95.0 (59807616e 2026-04-14)`:
 
 ```sh
-cargo test -p payments-commonware old_adapter_decisions_unchanged -- --nocapture  # pre-refactor: generated the pinned goldens
-cargo test -p payments-commonware && cargo test -p payments-client  # commonware: 7 unit + 3 integration passed; client: 2 passed
-cargo fmt --all --check                                           # passed
-cargo clippy --workspace --all-targets -- -D warnings             # passed
-cargo test --workspace                                            # 64 passed, 0 failed
+cargo test -p payments-engine -- --nocapture  # 8 passed; parity table in docs/evidence/operator/pr4-lanes.md
+cargo test -p payments-core -p payments-commonware -p payments-client  # 34 core, 7 commonware unit, 3 commonware integration, 2 client passed
+cargo fmt --all --check  # passed
+cargo clippy --workspace --all-targets -- -D warnings  # passed
+cargo test --workspace  # final rerun: 72 passed, 0 failed; first run hit the timing-sensitive saturation test
+cargo test -p payments-bench saturation::tests::a_light_load_is_sustainable_and_an_overload_is_not -- --exact  # 1 passed on second isolated attempt
 cargo run --release -p payments-core --bin smoke -- scenarios/smoke.toml  # passed; all invariants true
+cargo run --release -p payments-core --bin smoke -- scenarios/m0-uniform-10k.toml  # passed; all invariants true
 cargo run --release -p payments-core --bin replay -- scenarios/m0-uniform-10k.toml --batch-size 100  # all 3 strategies matched
 cargo run --release -p payments-core --bin replay -- scenarios/m0-repeated-pairs-10k.toml --batch-size 100  # all 3 strategies matched
 cargo run --release -p payments-bench --bin finite -- bench/smoke.toml /tmp/payments-smoke  # 3 records written
-cargo run --release -p payments-bench --bin finite -- bench/m3-smoke.toml /tmp/payments-m3-smoke  # 8/8 valid and completed
-python3 -c "import csv; rows=list(csv.DictReader(open('/tmp/payments-m3-smoke/records.csv', newline=''))); print('records', len(rows)); print('invalid', [(r['scenario'], r['strategy'], r['valid'], r['termination']) for r in rows if r['valid'] != 'true' or r['termination'] != 'completed']); print('bajillion', [(r['scenario'], r['valid'], r['termination']) for r in rows if r['strategy'] == 'bajillion-partial'])"  # 8 records; no invalid; both Bajillion records valid
-git diff --check                                               # passed
+git diff --check  # passed
 ```
 
-The guard's eight decision hashes, counter sets, close-byte hashes, and final
-balance hashes are recorded in `docs/evidence/operator/pr3-client.md` and
-asserted by `old_adapter_decisions_unchanged`. The package tests confirm
-rejected-state and rollover behavior. The `m3-smoke` run exercised
-`bajillion-partial` against the answer key for both configured scenarios; all
-eight records completed with `valid=true`. No design/code conflict was found.
-Risk: the engine and lane implementation remain for Phase 2. Recommended next
-increment: Phase 2 PR 4, sender-owned lanes.
+The initial workspace run failed in the existing saturation test's timing
+condition (`left: 528`, `right: 525`). Its first isolated rerun exceeded the
+queue-slope threshold; the next isolated run passed, as did the final full
+workspace rerun (72 passed, 0 failed). `payments-bench` files are unchanged
+from the PR 3 base; the gateway model does exercise the shared core admission
+path changed here, so no performance-regression conclusion is drawn from the
+intermittent test. Evidence and the lane-count table are in
+`docs/evidence/operator/pr4-lanes.md`. Recommended next increment: Operator
+Phase 2, PR 5, close assembly and validation.
+
+## Previous Increment (operator Phase 1, PR 3)
+
+**Client crate and shared approval logic**
+
+Status: Complete; PR #24 (unmerged).
+
+Scope: add `crates/payments-client` for sender key derivation, request
+preparation, acceptance recording, and epoch rollover; extract request
+verification, admission, and countersigning into
+`crates/payments-commonware/src/approval.rs`; and keep the adapter's results
+unchanged. Evidence: `docs/evidence/operator/pr3-client.md`.
+
+- `BajillionPartial::new` delegates request preparation and sender-state
+  tracking to `Client`; rejected payments do not advance that sender's state.
+- `Client::roll_epoch` retains the adapter's active-senders-only
+  previous-root behavior, including the empty-root fallback for inactive
+  senders.
+- The pre-refactor golden guard covers smoke, uniform 10K, repeated-pairs 10K,
+  and hot-recipient 10K at batch sizes 100 and 1000.
+- Shared protocol constants live in `payments-client`; this placement is an
+  implementation inference, not owner-approved.
 
 ## Previous Increment (operator Phase 1, PR 2)
 
