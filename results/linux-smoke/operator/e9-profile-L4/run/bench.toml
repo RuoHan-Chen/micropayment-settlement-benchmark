@@ -1,0 +1,16 @@
+# Operator PR 7, E9: one profiled closed-loop run at L=4 (run under scripts/profile_engine.sh).
+name = "e9-profile-L4"
+scenario = "../scenarios/e-uniform-400k-deferred.toml"
+driver = "closed"
+runs = [
+  { lanes = 4, validator = "deferred" },
+]
+repetitions = 1
+warmup = 0
+seed_check = true
+queue_capacity = 256
+
+[limits]
+max_rss_gib = 12.0
+max_run_seconds = 60.0
+rss_sample_interval_ms = 100
