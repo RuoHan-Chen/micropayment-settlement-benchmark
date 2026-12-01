@@ -1,4 +1,4 @@
-use crate::scenario::{Scenario, Workload};
+use crate::scenario::{Scenario, SpendRule, Workload};
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -60,6 +60,14 @@ pub struct TraceHeader {
     pub workload: Workload,
     pub rejection_ppm: u32,
     pub initial_balance: u64,
+    #[serde(default, skip_serializing_if = "is_immediate")]
+    pub spend_rule: SpendRule,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch_length: Option<u64>,
+}
+
+fn is_immediate(spend_rule: &SpendRule) -> bool {
+    *spend_rule == SpendRule::Immediate
 }
 
 impl TraceHeader {
@@ -74,6 +82,8 @@ impl TraceHeader {
             workload: scenario.workload.clone(),
             rejection_ppm: scenario.rejection_ppm,
             initial_balance: scenario.initial_balance,
+            spend_rule: scenario.spend_rule,
+            epoch_length: scenario.epoch_length,
         }
     }
 }

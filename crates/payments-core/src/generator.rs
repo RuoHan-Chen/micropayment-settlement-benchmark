@@ -1,5 +1,6 @@
 use crate::ledger::{Decision, Reason};
 use crate::scenario::{Scenario, Workload};
+use crate::spend::{BalanceBook, TransferError};
 use crate::trace::{derive_signing_keys, sign_payment, Payment};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -34,7 +35,7 @@ pub struct TraceGenerator {
     rng: ChaCha8Rng,
     signing_keys: Vec<ed25519_dalek::SigningKey>,
     pairs: Vec<(u32, u32)>,
-    shadow_balances: Vec<u64>,
+    shadow_balances: BalanceBook,
     next_seq: Vec<u64>,
     last_accepted: Option<Payment>,
     next_id: u64,
@@ -54,7 +55,11 @@ impl TraceGenerator {
             rng: ChaCha8Rng::seed_from_u64(scenario.seed),
             signing_keys: derive_signing_keys(scenario),
             pairs: fixed_pairs(scenario),
-            shadow_balances: vec![scenario.initial_balance; scenario.accounts as usize],
+            shadow_balances: BalanceBook::new(
+                scenario.accounts,
+                scenario.initial_balance,
+                scenario.spend_rule,
+            ),
             next_seq: vec![0; scenario.accounts as usize],
             last_accepted: None,
             next_id: 0,
@@ -171,7 +176,11 @@ impl TraceGenerator {
 
     fn injected_insufficient_funds(&mut self) -> (Payment, Decision) {
         let (payer, payee) = self.choose_pair();
-        let Some(amount) = self.shadow_balances[payer as usize].checked_add(1) else {
+        let Some(amount) = self
+            .shadow_balances
+            .spendable(payer as usize)
+            .checked_add(1)
+        else {
             return self.valid_payment();
         };
         let seq = self.next_seq[payer as usize];
@@ -192,8 +201,8 @@ impl TraceGenerator {
     fn apply_shadow(&mut self, payment: &Payment) -> Decision {
         let payer = payment.payer as usize;
         let payee = payment.payee as usize;
-        if payer >= self.shadow_balances.len()
-            || payee >= self.shadow_balances.len()
+        if payer >= self.shadow_balances.balances().len()
+            || payee >= self.shadow_balances.balances().len()
             || payer == payee
             || payment.amount == 0
         {
@@ -202,18 +211,21 @@ impl TraceGenerator {
         if payment.seq != self.next_seq[payer] {
             return Decision::Rejected(Reason::OutOfOrder);
         }
-        let payer_balance = self.shadow_balances[payer];
-        let Some(payer_balance_after) = payer_balance.checked_sub(payment.amount) else {
-            return Decision::Rejected(Reason::InsufficientFunds);
-        };
-        let Some(payee_balance) = self.shadow_balances[payee].checked_add(payment.amount) else {
-            return Decision::Rejected(Reason::Malformed);
+        let transfer = match self
+            .shadow_balances
+            .prepare_transfer(payer, payee, payment.amount)
+        {
+            Ok(transfer) => transfer,
+            Err(TransferError::InsufficientFunds) => {
+                return Decision::Rejected(Reason::InsufficientFunds)
+            }
+            Err(TransferError::PayeeOverflow) => return Decision::Rejected(Reason::Malformed),
         };
         let Some(next_seq) = self.next_seq[payer].checked_add(1) else {
             return Decision::Rejected(Reason::Malformed);
         };
-        self.shadow_balances[payer] = payer_balance_after;
-        self.shadow_balances[payee] = payee_balance;
+        self.shadow_balances
+            .commit_transfer(transfer, self.scenario.epoch_of(self.position));
         self.next_seq[payer] = next_seq;
         self.last_accepted = Some(payment.clone());
         Decision::Accepted
@@ -237,6 +249,8 @@ impl Iterator for TraceGenerator {
         if self.position >= self.scenario.payments {
             return None;
         }
+        self.shadow_balances
+            .advance_to_epoch(self.scenario.epoch_of(self.position));
         let (payment, decision) =
             if self.rng.gen_range(0..PPM_DENOMINATOR) < self.scenario.rejection_ppm {
                 self.injected_payment()
