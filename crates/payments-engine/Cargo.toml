@@ -11,4 +11,5 @@ payments-commonware = { path = "../payments-commonware" }
 payments-core = { path = "../payments-core" }
 
 [dev-dependencies]
+commonware-codec = "=2026.11.0"
 payments-client = { path = "../payments-client" }

@@ -2872,6 +2872,7 @@ name = "payments-engine"
 version = "0.1.0"
 dependencies = [
  "commonware-clearing",
+ "commonware-codec",
  "commonware-cryptography",
  "payments-client",
  "payments-commonware",

@@ -19,18 +19,16 @@
 pub mod approval;
 
 use crate::approval::{
-    admit_and_countersign, request_matches, verify_request, Approved, Map, SenderState,
+    admit_and_countersign, request_matches, verify_request, Approved, CloseCheckpoint, Map,
+    SenderState, SignedClose,
 };
-use commonware_clearing::bajillion::{
-    Checkpoint, Close, Epoch, Flow, Matrix, Namespace, Queue, Row, Summary, Withdrawal,
-};
-use commonware_codec::EncodeSize;
+use commonware_clearing::bajillion::{Epoch, Flow, Namespace, Row};
+use commonware_codec::{Encode, EncodeSize};
 use commonware_cryptography::{
     ed25519::{PrivateKey, PublicKey, Signature},
     sha256::Digest,
     Sha256, Signer,
 };
-use commonware_parallel::Sequential;
 use payments_client::{Client, SignedRequest, FIRST_EPOCH, NAMESPACE_BYTES, OPERATOR_SEED};
 use payments_core::ledger::{Decision, Reason};
 use payments_core::scenario::Scenario;
@@ -38,7 +36,6 @@ use payments_core::strategy::{Admission, ApplyError, Artifact, Strategy};
 use payments_core::trace::Payment;
 use std::collections::{BTreeMap, HashMap};
 
-type SignedClose = Close<PublicKey, PublicKey, u64>;
 /// A signed close with each touched account's flow, as `Close::assemble` returns them.
 type Held = (SignedClose, Vec<(PublicKey, Flow<u64>)>);
 
@@ -79,27 +76,9 @@ pub struct BajillionPartial {
     previous: HashMap<u32, Digest>,
     pending: usize,
     held: Option<Held>,
-    checkpoint: Checkpoint<PublicKey, Sha256, u64>,
+    checkpoint: CloseCheckpoint,
     settled: Vec<u64>,
     counters: Counters,
-}
-
-fn empty_queue(epoch: Epoch) -> Queue<PublicKey, u64> {
-    Queue {
-        epoch,
-        deposits: Vec::new(),
-        required_deposits: 0,
-        forced_withdrawals: Vec::new(),
-        required_forced_withdrawals: 0,
-    }
-}
-
-fn genesis() -> Checkpoint<PublicKey, Sha256, u64> {
-    Checkpoint {
-        // The balances root is a placeholder: no QMDB balances database exists here.
-        summary: Summary::genesis::<PublicKey, u64>(Digest::from([0; 32])),
-        matrix: Matrix::empty(),
-    }
 }
 
 impl BajillionPartial {
@@ -163,7 +142,7 @@ impl BajillionPartial {
             previous: HashMap::new(),
             pending: 0,
             held: None,
-            checkpoint: genesis(),
+            checkpoint: approval::genesis_checkpoint(),
             settled,
             counters: Counters::default(),
         }
@@ -171,6 +150,11 @@ impl BajillionPartial {
 
     pub fn counters(&self) -> Counters {
         self.counters
+    }
+
+    #[doc(hidden)]
+    pub fn held_close_bytes(&self) -> Option<Vec<u8>> {
+        self.held.as_ref().map(|(close, _)| close.encode().to_vec())
     }
 }
 
@@ -276,19 +260,10 @@ impl Strategy for BajillionPartial {
             })
             .collect();
         let entries = rows.iter().map(|row| row.payments.iter().len()).sum();
-        let (close, flows) = SignedClose::assemble::<Sha256, _>(
-            &self.operator,
-            &self.namespace,
-            &empty_queue(self.epoch),
-            rows,
-            Vec::<Withdrawal<PublicKey, u64>>::new(),
-            0,
-            0,
-            &Sequential,
-        )
-        .expect("rows come from admitted states");
-        let encoded_len = close.encode_size();
-        self.held = Some((close, flows));
+        let assembled = approval::assemble_close(self.epoch, rows, &self.operator, &self.namespace)
+            .expect("rows come from admitted states");
+        let encoded_len = assembled.close.encode_size();
+        self.held = Some((assembled.close, assembled.flows));
         self.epoch += 1;
         self.pending = 0;
         Some(Artifact::Held {
@@ -304,19 +279,13 @@ impl Strategy for BajillionPartial {
             return Err(ApplyError::WrongArtifact);
         }
         let (close, flows) = self.held.take().ok_or(ApplyError::WrongArtifact)?;
-        let epoch = close.epoch();
-        // `Close::check` consumes the close and keeps its matrix private, so the matrix the next
-        // check needs is rebuilt here. A validator using `Checked::settle` gets it from QMDB.
-        let matrix = close.matrix::<Sha256>(&Sequential);
-        close
-            .check::<Sha256>(
-                &self.namespace,
-                &self.operator.public_key(),
-                &self.checkpoint,
-                &empty_queue(epoch),
-                &Sequential,
-            )
-            .map_err(|_| ApplyError::Malformed)?;
+        let next_checkpoint = approval::check_close(
+            &close,
+            &self.namespace,
+            &self.operator.public_key(),
+            &self.checkpoint,
+        )
+        .ok_or(ApplyError::Malformed)?;
         self.counters.closes_checked += 1;
 
         let mut updates = Vec::with_capacity(flows.len());
@@ -330,14 +299,7 @@ impl Strategy for BajillionPartial {
         for (position, balance) in updates {
             self.settled[position] = balance;
         }
-        self.checkpoint = Checkpoint {
-            summary: Summary {
-                epoch,
-                matrix: matrix.root(),
-                ..self.checkpoint.summary
-            },
-            matrix,
-        };
+        self.checkpoint = next_checkpoint;
         Ok(())
     }
 
@@ -358,7 +320,7 @@ impl Strategy for BajillionPartial {
         self.previous.clear();
         self.pending = 0;
         self.held = None;
-        self.checkpoint = genesis();
+        self.checkpoint = approval::genesis_checkpoint();
         self.counters = Counters::default();
     }
 }

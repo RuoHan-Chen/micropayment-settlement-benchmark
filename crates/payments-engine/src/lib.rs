@@ -1,4 +1,4 @@
-//! Sender-owned approval lanes with an epoch-boundary credit handoff.
+//! Sender-owned approval lanes with asynchronous settlement and validation.
 
 #![forbid(unsafe_code)]
 
@@ -12,29 +12,38 @@ use payments_core::{
     trace::Payment,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     marker::PhantomData,
     sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender},
         Arc, Mutex,
     },
     thread::{self, JoinHandle},
 };
 
-pub use bajillion::BajillionAuthorizer;
+pub use bajillion::{BajillionAuthorizer, BajillionClose, BajillionSettler, BajillionValidator};
 
 pub struct EngineConfig {
     pub lanes: usize,
     pub queue_capacity: usize,
     pub scenario: Scenario,
     pub on_thread_start: Option<Arc<dyn Fn(ThreadRole) + Send + Sync>>,
+    pub validator: ValidatorMode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValidatorMode {
+    Deferred,
+    Concurrent { threads: usize },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThreadRole {
     Lane(usize),
-    Credits,
+    Settlement,
+    Validator(usize),
 }
 
 pub trait OutcomeSink: Send + 'static {
@@ -44,6 +53,7 @@ pub trait OutcomeSink: Send + 'static {
 pub trait Authorizer: Send + Sync + 'static {
     type Request: Send + 'static;
     type SenderState: Default + Send + 'static;
+    type Handoff: Send + 'static;
 
     #[allow(clippy::type_complexity)]
     fn authorize(
@@ -59,7 +69,21 @@ pub trait Authorizer: Send + Sync + 'static {
         callback_calls
     }
 
+    fn handoff(&self, account: u32, sender: &Self::SenderState) -> Option<Self::Handoff>;
+
+    fn handoff_credit_total(&self, handoff: &Self::Handoff) -> u128;
+
     fn roll_epoch(&self, sender: &mut Self::SenderState);
+}
+
+pub trait Settler<H>: Send + 'static {
+    type Close: Clone + Send + Sync + 'static;
+
+    fn settle(&mut self, epoch: u64, handoffs: Vec<(u32, H)>) -> Self::Close;
+}
+
+pub trait CloseValidator<C>: Send + Sync + 'static {
+    fn validate(&self, close: &C) -> bool;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +92,12 @@ pub struct EngineReport {
     pub verified: u64,
     pub acknowledged: u64,
     pub faults: u64,
+    pub closes: u64,
+    pub closes_valid: u64,
+    pub closes_invalid: u64,
+    pub backpressure_events: u64,
+    pub max_validator_backlog: u64,
+    pub valid: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -77,17 +107,17 @@ pub enum EngineError {
     InvalidScenario(String),
     OversuppliedScenario,
     ImmediateWithMultipleLanes,
+    NoValidatorThreads,
     InvalidEpoch { expected: u64, actual: u64 },
     EpochOverflow,
     LaneUnavailable(usize),
-    CreditsUnavailable,
-    InvalidCredits,
-    CreditsClosed,
+    SettlementUnavailable,
+    InvalidSettlement,
+    SettlementClosed,
     LaneMessageClosed(usize),
-    LaneFailed(String),
-    CreditsFailed(String),
     LanePanicked(usize),
-    CreditsPanicked,
+    SettlementPanicked,
+    ValidatorPanicked(usize),
     BalanceInvariant,
 }
 
@@ -108,23 +138,27 @@ impl fmt::Display for EngineError {
             Self::ImmediateWithMultipleLanes => {
                 formatter.write_str("immediate spending is supported only with one lane")
             }
+            Self::NoValidatorThreads => {
+                formatter.write_str("concurrent validator mode requires at least one thread")
+            }
             Self::InvalidEpoch { expected, actual } => {
                 write!(formatter, "expected epoch marker {expected}, got {actual}")
             }
             Self::EpochOverflow => formatter.write_str("engine epoch overflowed u64"),
             Self::LaneUnavailable(lane) => write!(formatter, "lane {lane} is unavailable"),
-            Self::CreditsUnavailable => formatter.write_str("credits thread is unavailable"),
-            Self::InvalidCredits => {
-                formatter.write_str("credits thread received an invalid message")
+            Self::SettlementUnavailable => formatter.write_str("settlement thread is unavailable"),
+            Self::InvalidSettlement => {
+                formatter.write_str("settlement thread received an invalid message")
             }
-            Self::CreditsClosed => {
-                formatter.write_str("credits thread closed before all lanes stopped")
+            Self::SettlementClosed => {
+                formatter.write_str("settlement thread closed before all lanes stopped")
             }
             Self::LaneMessageClosed(lane) => write!(formatter, "lane {lane} message queue closed"),
-            Self::LaneFailed(error) => write!(formatter, "lane failed: {error}"),
-            Self::CreditsFailed(error) => write!(formatter, "credits thread failed: {error}"),
             Self::LanePanicked(lane) => write!(formatter, "lane {lane} panicked"),
-            Self::CreditsPanicked => formatter.write_str("credits thread panicked"),
+            Self::SettlementPanicked => formatter.write_str("settlement thread panicked"),
+            Self::ValidatorPanicked(validator) => {
+                write!(formatter, "validator {validator} panicked")
+            }
             Self::BalanceInvariant => formatter.write_str("engine balance invariant failed"),
         }
     }
@@ -140,6 +174,7 @@ enum LaneMessage<R> {
 
 #[derive(Clone, Copy)]
 struct Credit {
+    payer: u32,
     account: usize,
     amount: u64,
 }
@@ -156,16 +191,18 @@ struct CreditDelivery {
     credits: Vec<DeliveredCredit>,
 }
 
-enum CreditsMessage {
+struct SettlementReport<H> {
+    handoffs: Vec<(u32, H)>,
+    accepted_by_payer: HashMap<u32, u128>,
+    credits: Vec<Credit>,
+}
+
+enum SettlementMessage<H> {
     Report {
         lane: usize,
         epoch: u64,
-        credits: Vec<Credit>,
+        report: SettlementReport<H>,
         terminal: bool,
-    },
-    Pickup {
-        lane: usize,
-        epoch: u64,
     },
 }
 
@@ -175,6 +212,7 @@ struct LaneSummary {
     verified: u64,
     acknowledged: u64,
     faults: u64,
+    backpressure_events: u64,
 }
 
 struct LaneContext<A: Authorizer> {
@@ -182,43 +220,110 @@ struct LaneContext<A: Authorizer> {
     lanes: usize,
     scenario: Scenario,
     authorizer: Arc<A>,
-    credits_sender: Option<SyncSender<CreditsMessage>>,
+    settlement_sender: mpsc::Sender<SettlementMessage<A::Handoff>>,
     credits_receiver: Option<Receiver<CreditDelivery>>,
 }
 
-struct EpochCredits {
-    reports: Vec<Option<Vec<Credit>>>,
-    pickups: Vec<bool>,
-    deliveries: Option<Vec<Vec<DeliveredCredit>>>,
-    delivered: Vec<bool>,
+struct EpochSettlement<H> {
+    reports: Vec<Option<SettlementReport<H>>>,
 }
 
-impl EpochCredits {
+impl<H> EpochSettlement<H> {
     fn new(lanes: usize) -> Self {
         Self {
             reports: (0..lanes).map(|_| None).collect(),
-            pickups: vec![false; lanes],
-            deliveries: None,
-            delivered: vec![false; lanes],
         }
     }
 }
 
-pub struct Engine<A: Authorizer> {
+struct SettlementSummary {
+    incoming: Vec<u128>,
+}
+
+struct SettlementContext<A, S>
+where
+    A: Authorizer,
+    S: Settler<A::Handoff>,
+{
+    receiver: Receiver<SettlementMessage<A::Handoff>>,
+    delivery_senders: Vec<mpsc::Sender<CreditDelivery>>,
+    lanes: usize,
+    accounts: usize,
+    spend_rule: SpendRule,
+    authorizer: Arc<A>,
+    settler: S,
+    validator_sender: Option<mpsc::Sender<ValidatorMessage<S::Close>>>,
+    validator_mode: ValidatorMode,
+    close_store: Arc<Mutex<BTreeMap<u64, S::Close>>>,
+    metrics: Arc<EngineMetrics>,
+}
+
+#[derive(Default)]
+struct EngineMetrics {
+    closes: AtomicU64,
+    closes_valid: AtomicU64,
+    closes_invalid: AtomicU64,
+    pending_validator: AtomicU64,
+    max_validator_backlog: AtomicU64,
+    credits_valid: AtomicBool,
+}
+
+impl EngineMetrics {
+    fn new() -> Self {
+        Self {
+            credits_valid: AtomicBool::new(true),
+            ..Self::default()
+        }
+    }
+
+    fn record_validation(&self, valid: bool) {
+        if valid {
+            self.closes_valid.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.closes_invalid.fetch_add(1, Ordering::Relaxed);
+        }
+        self.pending_validator.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    fn queue_validation(&self) {
+        let pending = self.pending_validator.fetch_add(1, Ordering::Relaxed) + 1;
+        self.max_validator_backlog
+            .fetch_max(pending, Ordering::Relaxed);
+    }
+}
+
+enum ValidatorMessage<C> {
+    Validate(C),
+}
+
+pub struct Engine<A: Authorizer, S: Settler<A::Handoff>, V> {
     senders: Vec<SyncSender<LaneMessage<A::Request>>>,
     joins: Vec<JoinHandle<Result<LaneSummary, EngineError>>>,
-    credits_join: Option<JoinHandle<Result<Vec<u128>, EngineError>>>,
+    settlement_join: Option<JoinHandle<Result<SettlementSummary, EngineError>>>,
+    validator_joins: Vec<JoinHandle<()>>,
+    validator: Arc<V>,
+    validator_mode: ValidatorMode,
+    close_store: Arc<Mutex<BTreeMap<u64, S::Close>>>,
+    taken_closes: Arc<Mutex<BTreeSet<u64>>>,
+    metrics: Arc<EngineMetrics>,
     scenario: Scenario,
     lanes: usize,
     next_epoch: Mutex<u64>,
-    _authorizer: PhantomData<fn() -> A>,
+    _types: PhantomData<fn() -> (A, S)>,
 }
 
-impl<A: Authorizer> Engine<A> {
+impl<A, S, V> Engine<A, S, V>
+where
+    A: Authorizer,
+    S: Settler<A::Handoff>,
+    V: CloseValidator<S::Close>,
+{
     pub fn new(
         config: EngineConfig,
         authorizer: A,
         sinks: Vec<Box<dyn OutcomeSink>>,
+        settler: S,
+        validator: V,
     ) -> Result<Self, EngineError> {
         if config.lanes == 0 {
             return Err(EngineError::NoLanes);
@@ -241,33 +346,86 @@ impl<A: Authorizer> Engine<A> {
         if config.scenario.spend_rule == SpendRule::Immediate && config.lanes > 1 {
             return Err(EngineError::ImmediateWithMultipleLanes);
         }
+        if matches!(config.validator, ValidatorMode::Concurrent { threads: 0 }) {
+            return Err(EngineError::NoValidatorThreads);
+        }
 
         let authorizer = Arc::new(authorizer);
-        let deferred = config.scenario.spend_rule == SpendRule::DeferredTwoEpochs;
-        let mut credit_senders = None;
-        let mut credit_receivers = Vec::new();
-        let mut credits_join = None;
+        let validator = Arc::new(validator);
+        let metrics = Arc::new(EngineMetrics::new());
+        let close_store = Arc::new(Mutex::new(BTreeMap::new()));
+        let taken_closes = Arc::new(Mutex::new(BTreeSet::new()));
+        let (validator_sender, validator_joins) = match config.validator {
+            ValidatorMode::Deferred => (None, Vec::new()),
+            ValidatorMode::Concurrent { threads } => {
+                let (sender, receiver) = mpsc::channel::<ValidatorMessage<S::Close>>();
+                let receiver = Arc::new(Mutex::new(receiver));
+                let mut joins = Vec::with_capacity(threads);
+                for index in 0..threads {
+                    let receiver = Arc::clone(&receiver);
+                    let validator = Arc::clone(&validator);
+                    let metrics = Arc::clone(&metrics);
+                    let on_thread_start = config.on_thread_start.clone();
+                    joins.push(thread::spawn(move || {
+                        if let Some(on_thread_start) = on_thread_start {
+                            on_thread_start(ThreadRole::Validator(index));
+                        }
+                        loop {
+                            let message = match receiver.lock() {
+                                Ok(receiver) => receiver.recv(),
+                                Err(_) => break,
+                            };
+                            match message {
+                                Ok(ValidatorMessage::Validate(close)) => {
+                                    metrics.record_validation(validator.validate(&close));
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }));
+                }
+                (Some(sender), joins)
+            }
+        };
 
+        let deferred = config.scenario.spend_rule == SpendRule::DeferredTwoEpochs;
+        let mut delivery_senders = Vec::new();
+        let mut credit_receivers = Vec::new();
         if deferred {
-            let (sender, receiver) = mpsc::sync_channel(config.queue_capacity);
-            let mut delivery_senders = Vec::with_capacity(config.lanes);
             for _ in 0..config.lanes {
-                let (delivery_sender, delivery_receiver) =
-                    mpsc::sync_channel(config.queue_capacity);
+                let (delivery_sender, delivery_receiver) = mpsc::channel();
                 delivery_senders.push(delivery_sender);
                 credit_receivers.push(delivery_receiver);
             }
-            let lanes = config.lanes;
-            let accounts = config.scenario.accounts as usize;
-            let on_thread_start = config.on_thread_start.clone();
-            credits_join = Some(thread::spawn(move || {
-                if let Some(on_thread_start) = on_thread_start {
-                    on_thread_start(ThreadRole::Credits);
-                }
-                credits_loop(receiver, delivery_senders, lanes, accounts)
-            }));
-            credit_senders = Some(sender);
         }
+
+        let (settlement_sender, settlement_receiver) = mpsc::channel();
+        let settlement_authorizer = Arc::clone(&authorizer);
+        let settlement_store = Arc::clone(&close_store);
+        let settlement_metrics = Arc::clone(&metrics);
+        let settlement_scenario = config.scenario.clone();
+        let settlement_validator = validator_sender;
+        let settlement_mode = config.validator;
+        let settlement_on_thread_start = config.on_thread_start.clone();
+        let settlement_lanes = config.lanes;
+        let settlement_join = Some(thread::spawn(move || {
+            if let Some(on_thread_start) = settlement_on_thread_start {
+                on_thread_start(ThreadRole::Settlement);
+            }
+            settlement_loop(SettlementContext {
+                receiver: settlement_receiver,
+                delivery_senders,
+                lanes: settlement_lanes,
+                accounts: settlement_scenario.accounts as usize,
+                spend_rule: settlement_scenario.spend_rule,
+                authorizer: settlement_authorizer,
+                settler,
+                validator_sender: settlement_validator,
+                validator_mode: settlement_mode,
+                close_store: settlement_store,
+                metrics: settlement_metrics,
+            })
+        }));
 
         let mut senders = Vec::with_capacity(config.lanes);
         let mut joins = Vec::with_capacity(config.lanes);
@@ -276,7 +434,7 @@ impl<A: Authorizer> Engine<A> {
             senders.push(sender);
             let scenario = config.scenario.clone();
             let authorizer = Arc::clone(&authorizer);
-            let credits_sender = credit_senders.as_ref().cloned();
+            let settlement_sender = settlement_sender.clone();
             let credits_receiver = if deferred {
                 Some(credit_receivers.remove(0))
             } else {
@@ -287,7 +445,7 @@ impl<A: Authorizer> Engine<A> {
                 lanes: config.lanes,
                 scenario,
                 authorizer,
-                credits_sender,
+                settlement_sender,
                 credits_receiver,
             };
             let on_thread_start = config.on_thread_start.clone();
@@ -298,16 +456,22 @@ impl<A: Authorizer> Engine<A> {
                 lane_loop(context, receiver, sink)
             }));
         }
-        drop(credit_senders);
+        drop(settlement_sender);
 
         Ok(Self {
             senders,
             joins,
-            credits_join,
+            settlement_join,
+            validator_joins,
+            validator,
+            validator_mode: config.validator,
+            close_store,
+            taken_closes,
+            metrics,
             scenario: config.scenario,
             lanes: config.lanes,
             next_epoch: Mutex::new(0),
-            _authorizer: PhantomData,
+            _types: PhantomData,
         })
     }
 
@@ -320,6 +484,14 @@ impl<A: Authorizer> Engine<A> {
         self.senders[lane]
             .send(LaneMessage::Submit { payment, request })
             .map_err(|_| EngineError::LaneUnavailable(lane))
+    }
+
+    pub fn take_close(&self, epoch: u64) -> Option<S::Close> {
+        let close = self.close_store.lock().ok()?.get(&epoch)?.clone();
+        if !self.taken_closes.lock().ok()?.insert(epoch) {
+            return None;
+        }
+        Some(close)
     }
 
     pub fn end_epoch(&self, epoch: u64) -> Result<(), EngineError> {
@@ -344,10 +516,22 @@ impl<A: Authorizer> Engine<A> {
     }
 
     pub fn shutdown(self) -> Result<EngineReport, EngineError> {
+        self.shutdown_with_closes().map(|(report, _)| report)
+    }
+
+    pub fn shutdown_with_closes(
+        self,
+    ) -> Result<(EngineReport, BTreeMap<u64, S::Close>), EngineError> {
         let Self {
             senders,
             joins,
-            credits_join,
+            settlement_join,
+            validator_joins,
+            validator,
+            validator_mode,
+            close_store,
+            taken_closes,
+            metrics,
             scenario,
             ..
         } = self;
@@ -369,9 +553,9 @@ impl<A: Authorizer> Engine<A> {
             }
         }
 
-        let credits = match credits_join {
+        let settlement = match settlement_join {
             Some(join) => match join.join() {
-                Ok(Ok(credits)) => Some(credits),
+                Ok(Ok(summary)) => Some(summary),
                 Ok(Err(error)) => {
                     if failure.is_none() {
                         failure = Some(error);
@@ -380,7 +564,7 @@ impl<A: Authorizer> Engine<A> {
                 }
                 Err(_) => {
                     if failure.is_none() {
-                        failure = Some(EngineError::CreditsPanicked);
+                        failure = Some(EngineError::SettlementPanicked);
                     }
                     None
                 }
@@ -388,9 +572,32 @@ impl<A: Authorizer> Engine<A> {
             None => None,
         };
 
+        if validator_mode == ValidatorMode::Deferred {
+            if let Ok(closes) = close_store.lock() {
+                let closes = closes.values().cloned().collect::<Vec<_>>();
+                metrics
+                    .pending_validator
+                    .store(closes.len() as u64, Ordering::Relaxed);
+                metrics
+                    .max_validator_backlog
+                    .fetch_max(closes.len() as u64, Ordering::Relaxed);
+                for close in closes {
+                    metrics.record_validation(validator.validate(&close));
+                }
+            } else if failure.is_none() {
+                failure = Some(EngineError::InvalidSettlement);
+            }
+        }
+        for (index, join) in validator_joins.into_iter().enumerate() {
+            if join.join().is_err() && failure.is_none() {
+                failure = Some(EngineError::ValidatorPanicked(index));
+            }
+        }
+
         if let Some(error) = failure {
             return Err(error);
         }
+        let settlement = settlement.ok_or(EngineError::SettlementUnavailable)?;
 
         let verified = lane_summaries.iter().map(|summary| summary.verified).sum();
         let acknowledged = lane_summaries
@@ -398,6 +605,10 @@ impl<A: Authorizer> Engine<A> {
             .map(|summary| summary.acknowledged)
             .sum();
         let faults = lane_summaries.iter().map(|summary| summary.faults).sum();
+        let backpressure_events = lane_summaries
+            .iter()
+            .map(|summary| summary.backpressure_events)
+            .sum();
         let balances = if scenario.spend_rule == SpendRule::Immediate {
             lane_summaries
                 .into_iter()
@@ -405,7 +616,6 @@ impl<A: Authorizer> Engine<A> {
                 .ok_or(EngineError::BalanceInvariant)?
                 .balances
         } else {
-            let incoming = credits.ok_or(EngineError::CreditsUnavailable)?;
             let mut debits = vec![0_u128; scenario.accounts as usize];
             for summary in lane_summaries {
                 for (account, amount) in summary.debits {
@@ -414,7 +624,8 @@ impl<A: Authorizer> Engine<A> {
                         .ok_or(EngineError::BalanceInvariant)?;
                 }
             }
-            incoming
+            settlement
+                .incoming
                 .into_iter()
                 .zip(debits)
                 .map(|(incoming, debited)| {
@@ -427,12 +638,35 @@ impl<A: Authorizer> Engine<A> {
                 .collect::<Result<Vec<_>, _>>()?
         };
 
-        Ok(EngineReport {
-            balances,
-            verified,
-            acknowledged,
-            faults,
-        })
+        let taken_closes = taken_closes
+            .lock()
+            .map_err(|_| EngineError::InvalidSettlement)?
+            .clone();
+        let closes = close_store
+            .lock()
+            .map_err(|_| EngineError::InvalidSettlement)?
+            .iter()
+            .filter(|(epoch, _)| !taken_closes.contains(*epoch))
+            .map(|(&epoch, close)| (epoch, close.clone()))
+            .collect();
+
+        Ok((
+            EngineReport {
+                balances,
+                verified,
+                acknowledged,
+                faults,
+                closes: metrics.closes.load(Ordering::Relaxed),
+                closes_valid: metrics.closes_valid.load(Ordering::Relaxed),
+                closes_invalid: metrics.closes_invalid.load(Ordering::Relaxed),
+                backpressure_events,
+                max_validator_backlog: metrics.max_validator_backlog.load(Ordering::Relaxed),
+                valid: faults == 0
+                    && metrics.closes_invalid.load(Ordering::Relaxed) == 0
+                    && metrics.credits_valid.load(Ordering::Relaxed),
+            },
+            closes,
+        ))
     }
 }
 
@@ -446,7 +680,7 @@ fn lane_loop<A: Authorizer>(
         lanes,
         scenario,
         authorizer,
-        credits_sender,
+        settlement_sender,
         credits_receiver,
     } = context;
     let mut admission = AdmissionState::new(scenario.accounts);
@@ -459,10 +693,12 @@ fn lane_loop<A: Authorizer>(
     let mut invalid_sender = A::SenderState::default();
     let mut epoch = 0_u64;
     let mut outbox = Vec::new();
+    let mut accepted_by_payer = HashMap::<u32, u128>::new();
     let mut debits = HashMap::<usize, u128>::new();
     let mut verified = 0_u64;
     let mut acknowledged = 0_u64;
     let mut faults = 0_u64;
+    let mut backpressure_events = 0_u64;
 
     loop {
         let message = receiver
@@ -514,12 +750,15 @@ fn lane_loop<A: Authorizer>(
                     *debit = debit
                         .checked_add(u128::from(payment.amount))
                         .ok_or(EngineError::BalanceInvariant)?;
-                    if scenario.spend_rule == SpendRule::DeferredTwoEpochs {
-                        outbox.push(Credit {
-                            account: payment.payee as usize,
-                            amount: payment.amount,
-                        });
-                    }
+                    let accepted = accepted_by_payer.entry(payment.payer).or_default();
+                    *accepted = accepted
+                        .checked_add(u128::from(payment.amount))
+                        .ok_or(EngineError::BalanceInvariant)?;
+                    outbox.push(Credit {
+                        payer: payment.payer,
+                        account: payment.payee as usize,
+                        amount: payment.amount,
+                    });
                 } else if prepared_admission.take().is_some() {
                     faults += 1;
                 }
@@ -535,37 +774,45 @@ fn lane_loop<A: Authorizer>(
                         actual: marker,
                     });
                 }
-                if scenario.spend_rule == SpendRule::DeferredTwoEpochs {
-                    credits_sender
-                        .as_ref()
-                        .ok_or(EngineError::CreditsUnavailable)?
-                        .send(CreditsMessage::Report {
-                            lane,
-                            epoch,
+                let handoffs = sender_states
+                    .iter()
+                    .filter_map(|(account, state)| {
+                        authorizer
+                            .handoff(*account, state)
+                            .map(|handoff| (*account, handoff))
+                    })
+                    .collect();
+                settlement_sender
+                    .send(SettlementMessage::Report {
+                        lane,
+                        epoch,
+                        report: SettlementReport {
+                            handoffs,
+                            accepted_by_payer: std::mem::take(&mut accepted_by_payer),
                             credits: std::mem::take(&mut outbox),
-                            terminal: false,
-                        })
-                        .map_err(|_| EngineError::CreditsUnavailable)?;
-                }
+                        },
+                        terminal: false,
+                    })
+                    .map_err(|_| EngineError::SettlementUnavailable)?;
                 for state in sender_states.values_mut() {
                     authorizer.roll_epoch(state);
                 }
                 if epoch > 0 && scenario.spend_rule == SpendRule::DeferredTwoEpochs {
-                    credits_sender
+                    let receiver = credits_receiver
                         .as_ref()
-                        .ok_or(EngineError::CreditsUnavailable)?
-                        .send(CreditsMessage::Pickup {
-                            lane,
-                            epoch: epoch - 1,
-                        })
-                        .map_err(|_| EngineError::CreditsUnavailable)?;
-                    let delivery = credits_receiver
-                        .as_ref()
-                        .ok_or(EngineError::CreditsUnavailable)?
-                        .recv()
-                        .map_err(|_| EngineError::CreditsUnavailable)?;
+                        .ok_or(EngineError::SettlementUnavailable)?;
+                    let delivery = match receiver.try_recv() {
+                        Ok(delivery) => delivery,
+                        Err(mpsc::TryRecvError::Empty) => {
+                            backpressure_events += 1;
+                            receiver.recv().map_err(|_| EngineError::SettlementClosed)?
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            return Err(EngineError::SettlementClosed);
+                        }
+                    };
                     if delivery.epoch != epoch - 1 {
-                        return Err(EngineError::InvalidCredits);
+                        return Err(EngineError::InvalidSettlement);
                     }
                     for credit in delivery.credits {
                         if credit.account % lanes != lane
@@ -582,93 +829,152 @@ fn lane_loop<A: Authorizer>(
                 epoch = epoch.checked_add(1).ok_or(EngineError::EpochOverflow)?;
             }
             LaneMessage::Shutdown => {
-                if scenario.spend_rule == SpendRule::DeferredTwoEpochs {
-                    credits_sender
-                        .as_ref()
-                        .ok_or(EngineError::CreditsUnavailable)?
-                        .send(CreditsMessage::Report {
-                            lane,
-                            epoch,
+                let handoffs = sender_states
+                    .iter()
+                    .filter_map(|(account, state)| {
+                        authorizer
+                            .handoff(*account, state)
+                            .map(|handoff| (*account, handoff))
+                    })
+                    .collect();
+                settlement_sender
+                    .send(SettlementMessage::Report {
+                        lane,
+                        epoch,
+                        report: SettlementReport {
+                            handoffs,
+                            accepted_by_payer: std::mem::take(&mut accepted_by_payer),
                             credits: std::mem::take(&mut outbox),
-                            terminal: true,
-                        })
-                        .map_err(|_| EngineError::CreditsUnavailable)?;
-                }
+                        },
+                        terminal: true,
+                    })
+                    .map_err(|_| EngineError::SettlementUnavailable)?;
                 return Ok(LaneSummary {
                     balances: balances.balances().to_vec(),
                     debits,
                     verified,
                     acknowledged,
                     faults,
+                    backpressure_events,
                 });
             }
         }
     }
 }
 
-fn credits_loop(
-    receiver: Receiver<CreditsMessage>,
-    delivery_senders: Vec<SyncSender<CreditDelivery>>,
-    lanes: usize,
-    accounts: usize,
-) -> Result<Vec<u128>, EngineError> {
+fn settlement_loop<A, S>(context: SettlementContext<A, S>) -> Result<SettlementSummary, EngineError>
+where
+    A: Authorizer,
+    S: Settler<A::Handoff>,
+{
+    let SettlementContext {
+        receiver,
+        delivery_senders,
+        lanes,
+        accounts,
+        spend_rule,
+        authorizer,
+        mut settler,
+        validator_sender,
+        validator_mode,
+        close_store,
+        metrics,
+    } = context;
     let mut incoming = vec![0_u128; accounts];
-    let mut epochs = BTreeMap::<u64, EpochCredits>::new();
+    let mut epochs = BTreeMap::<u64, EpochSettlement<A::Handoff>>::new();
     let mut closed_lanes = vec![false; lanes];
     let mut closed_count = 0;
+    let mut terminal_epoch = None;
+    let mut terminal_handoffs = Vec::new();
 
     while closed_count < lanes {
-        match receiver.recv().map_err(|_| EngineError::CreditsClosed)? {
-            CreditsMessage::Report {
+        match receiver.recv().map_err(|_| EngineError::SettlementClosed)? {
+            SettlementMessage::Report {
                 lane,
                 epoch,
-                credits,
+                mut report,
                 terminal,
             } => {
                 if lane >= lanes || (terminal && closed_lanes[lane]) {
-                    return Err(EngineError::InvalidCredits);
+                    return Err(EngineError::InvalidSettlement);
                 }
-                for credit in &credits {
+                if closed_lanes[lane] {
+                    return Err(EngineError::InvalidSettlement);
+                }
+                if !credit_report_matches(lane, lanes, accounts, authorizer.as_ref(), &report) {
+                    metrics.credits_valid.store(false, Ordering::Relaxed);
+                }
+                for credit in &report.credits {
                     if credit.account >= accounts {
-                        return Err(EngineError::InvalidCredits);
+                        metrics.credits_valid.store(false, Ordering::Relaxed);
+                        continue;
                     }
                     incoming[credit.account] = incoming[credit.account]
                         .checked_add(u128::from(credit.amount))
                         .ok_or(EngineError::BalanceInvariant)?;
                 }
                 if terminal {
+                    if terminal_epoch.is_some_and(|terminal_epoch| terminal_epoch != epoch) {
+                        return Err(EngineError::InvalidSettlement);
+                    }
+                    terminal_epoch = Some(epoch);
+                    terminal_handoffs.append(&mut report.handoffs);
                     closed_lanes[lane] = true;
                     closed_count += 1;
                 } else {
                     let state = epochs
                         .entry(epoch)
-                        .or_insert_with(|| EpochCredits::new(lanes));
-                    if state.reports[lane].replace(credits).is_some() {
-                        return Err(EngineError::InvalidCredits);
+                        .or_insert_with(|| EpochSettlement::new(lanes));
+                    if state.reports[lane].replace(report).is_some() {
+                        return Err(EngineError::InvalidSettlement);
                     }
-                }
-            }
-            CreditsMessage::Pickup { lane, epoch } => {
-                if lane >= lanes {
-                    return Err(EngineError::InvalidCredits);
-                }
-                let state = epochs
-                    .entry(epoch)
-                    .or_insert_with(|| EpochCredits::new(lanes));
-                if std::mem::replace(&mut state.pickups[lane], true) {
-                    return Err(EngineError::InvalidCredits);
                 }
             }
         }
 
-        let mut ready = Vec::new();
-        for (epoch, state) in &mut epochs {
-            if state.deliveries.is_none() && state.reports.iter().all(Option::is_some) {
+        let ready_epochs = epochs
+            .iter()
+            .filter_map(|(epoch, state)| {
+                state.reports.iter().all(Option::is_some).then_some(*epoch)
+            })
+            .collect::<Vec<_>>();
+        for epoch in ready_epochs {
+            let state = epochs
+                .remove(&epoch)
+                .ok_or(EngineError::InvalidSettlement)?;
+            let mut reports = state
+                .reports
+                .into_iter()
+                .map(|report| report.ok_or(EngineError::InvalidSettlement))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut handoffs = Vec::new();
+            for report in &mut reports {
+                handoffs.append(&mut report.handoffs);
+            }
+            handoffs.sort_by_key(|(account, _)| *account);
+            if handoffs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                metrics.credits_valid.store(false, Ordering::Relaxed);
+            }
+            settle_and_record_close(
+                epoch,
+                handoffs,
+                &mut settler,
+                validator_sender.as_ref(),
+                validator_mode,
+                close_store.as_ref(),
+                metrics.as_ref(),
+            )?;
+
+            if spend_rule == SpendRule::DeferredTwoEpochs {
                 let mut grouped = (0..lanes)
                     .map(|_| BTreeMap::<(usize, bool), u128>::new())
                     .collect::<Vec<_>>();
-                for (source_lane, report) in state.reports.iter().enumerate() {
-                    for credit in report.as_ref().ok_or(EngineError::InvalidCredits)? {
+                for (source_lane, report) in reports.iter().enumerate() {
+                    for credit in &report.credits {
+                        if credit.account >= accounts {
+                            metrics.credits_valid.store(false, Ordering::Relaxed);
+                            continue;
+                        }
                         let destination = credit.account % lanes;
                         let total_already_counted = source_lane == destination;
                         let total = grouped[destination]
@@ -679,8 +985,7 @@ fn credits_loop(
                             .ok_or(EngineError::BalanceInvariant)?;
                     }
                 }
-                let mut deliveries = Vec::with_capacity(lanes);
-                for credits in grouped {
+                for (lane, credits) in grouped.into_iter().enumerate() {
                     let mut result = Vec::with_capacity(credits.len());
                     for ((account, total_already_counted), amount) in credits {
                         result.push(DeliveredCredit {
@@ -690,36 +995,114 @@ fn credits_loop(
                             total_already_counted,
                         });
                     }
-                    deliveries.push(result);
-                }
-                state.deliveries = Some(deliveries);
-            }
-            if let Some(deliveries) = &state.deliveries {
-                for (lane, credits) in deliveries.iter().enumerate() {
-                    if state.pickups[lane] && !state.delivered[lane] {
-                        state.delivered[lane] = true;
-                        ready.push((
-                            lane,
-                            CreditDelivery {
-                                epoch: *epoch,
-                                credits: credits.clone(),
-                            },
-                        ));
-                    }
+                    let sender = delivery_senders
+                        .get(lane)
+                        .ok_or(EngineError::SettlementUnavailable)?;
+                    let _ = sender.send(CreditDelivery {
+                        epoch,
+                        credits: result,
+                    });
                 }
             }
         }
-        for (lane, delivery) in ready {
-            delivery_senders[lane]
-                .send(delivery)
-                .map_err(|_| EngineError::CreditsUnavailable)?;
-        }
-        epochs.retain(|_, state| {
-            state.deliveries.is_none() || state.delivered.iter().any(|delivered| !delivered)
-        });
     }
 
-    Ok(incoming)
+    if !terminal_handoffs.is_empty() {
+        let epoch = terminal_epoch.ok_or(EngineError::InvalidSettlement)?;
+        terminal_handoffs.sort_by_key(|(account, _)| *account);
+        if terminal_handoffs
+            .windows(2)
+            .any(|pair| pair[0].0 == pair[1].0)
+        {
+            metrics.credits_valid.store(false, Ordering::Relaxed);
+        }
+        settle_and_record_close(
+            epoch,
+            terminal_handoffs,
+            &mut settler,
+            validator_sender.as_ref(),
+            validator_mode,
+            close_store.as_ref(),
+            metrics.as_ref(),
+        )?;
+    }
+
+    Ok(SettlementSummary { incoming })
+}
+
+fn settle_and_record_close<H, S>(
+    epoch: u64,
+    handoffs: Vec<(u32, H)>,
+    settler: &mut S,
+    validator_sender: Option<&mpsc::Sender<ValidatorMessage<S::Close>>>,
+    validator_mode: ValidatorMode,
+    close_store: &Mutex<BTreeMap<u64, S::Close>>,
+    metrics: &EngineMetrics,
+) -> Result<(), EngineError>
+where
+    S: Settler<H>,
+{
+    let close = settler.settle(epoch, handoffs);
+    metrics.closes.fetch_add(1, Ordering::Relaxed);
+    close_store
+        .lock()
+        .map_err(|_| EngineError::InvalidSettlement)?
+        .insert(epoch, close.clone());
+
+    if matches!(validator_mode, ValidatorMode::Concurrent { .. }) {
+        metrics.queue_validation();
+        match validator_sender {
+            Some(sender) if sender.send(ValidatorMessage::Validate(close)).is_ok() => {}
+            _ => metrics.record_validation(false),
+        }
+    }
+    Ok(())
+}
+
+fn credit_report_matches<A: Authorizer>(
+    lane: usize,
+    lanes: usize,
+    accounts: usize,
+    authorizer: &A,
+    report: &SettlementReport<A::Handoff>,
+) -> bool {
+    let mut actual = BTreeMap::<u32, u128>::new();
+    for credit in &report.credits {
+        if credit.payer as usize >= accounts
+            || credit.account >= accounts
+            || credit.payer as usize % lanes != lane
+        {
+            return false;
+        }
+        let total = actual.entry(credit.payer).or_default();
+        let Some(next) = total.checked_add(u128::from(credit.amount)) else {
+            return false;
+        };
+        *total = next;
+    }
+    let accepted = report
+        .accepted_by_payer
+        .iter()
+        .filter(|(_, total)| **total != 0)
+        .map(|(account, total)| (*account, *total))
+        .collect::<BTreeMap<_, _>>();
+    if actual != accepted {
+        return false;
+    }
+
+    let mut handoff_totals = BTreeMap::new();
+    for (account, handoff) in &report.handoffs {
+        if *account as usize >= accounts || *account as usize % lanes != lane {
+            return false;
+        }
+        if handoff_totals
+            .insert(*account, authorizer.handoff_credit_total(handoff))
+            .is_some()
+        {
+            return false;
+        }
+    }
+    handoff_totals == accepted
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 ## Current State
 
-- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed; PR 1 was owner-approved as PR #22 (unmerged), PR 2 was owner-approved as PR #23 (unmerged), PR 3 is open as #24, and PRs 4–6 were pre-authorized in sequence.
+- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed; PR 1 was owner-approved as PR #22 (unmerged), PR 2 was owner-approved as PR #23 (unmerged), PR 3 is open as #24, PR 4 is open as #25, and PRs 5–6 were pre-authorized in sequence.
 - Repository setup: complete locally.
 - Implementation: Stages 00 through 08 complete.
 - Benchmark machine: the Linux cloud-agent VM (shared, Intel Xeon, 8 logical CPUs, 31 GiB RAM), by owner decision on 2026-11-29. An Apple M4 rerun is optional.
@@ -10,59 +10,101 @@
 
 ## Active Increment
 
-**Operator Phase 2, PR 4: sender-owned lanes**
+**Operator Phase 2, PR 5: settlement thread and validator stage**
 
-Status: Complete, pending owner review (PR open, stacked on PR #24)
+Status: Complete, pending owner review (PR open, stacked on PR #25)
 
-Scope: add `payments-engine` with bounded sender lanes, per-lane admission and
-authorizer state, the shared Bajillion approval path, and the deferred-credit
-handoff. Preserve the check order by extending core `AdmissionState` and
-`BalanceBook`; keep `Scenario::validate` unchanged and reject an initial total
-supply above `u64::MAX` in `Engine::new`. `Immediate` is supported only with
-one lane. PRs 4–6 were pre-authorized in sequence; PR 5 close/validator work
-and PR 6 drivers/benchmarking remain out of scope. Files: workspace
-`Cargo.toml`/`Cargo.lock`; `crates/payments-core/src/strategy/admission.rs`,
-`src/strategy/mod.rs`, and `src/spend.rs`; shared constants re-export in
-`crates/payments-commonware/src/approval.rs`; `crates/payments-engine/`; this
-checkpoint; `docs/designs/operator-decisions.md`; and
-`docs/evidence/operator/pr4-lanes.md`.
+Scope: move close assembly and checking into
+`payments_commonware::approval`, replace the credits thread with a settlement
+thread, gather each lane's epoch handoffs and outbox, store closes for
+nonblocking retrieval, and add deferred or concurrent close validation.
+Preserve the adapter's close-encoding golden guard, PR 4 decision/balance
+parity, and the `e` to `e+2` credit release rule. Add `EngineReport.valid`
+checks for invalid closes, credit mismatches, and faults. PR 6 drivers,
+pinning, timing, and benchmark runs remain out of scope. Files:
+`crates/payments-commonware/src/approval.rs` and `src/lib.rs`;
+`crates/payments-engine/src/lib.rs`, `src/bajillion.rs`, `src/tests.rs`, and
+`Cargo.toml`; this checkpoint; `docs/designs/operator-decisions.md`; and
+`docs/evidence/operator/pr5-settlement.md`.
 
-- Deferred lane ownership keeps accepted credits in the source lane's epoch
-  outbox; the credits thread routes them at the beginning of epoch `e+2`.
-- Lanes check payee overflow at the normal check-order position using totals
-  they own; the engine supply bound makes overflow unreachable.
-- The engine reuses `verify_request` and `admit_and_countersign`; `payments-client`
-  remains a dev-dependency of the engine.
-- `Scenario::validate` was not changed. Out-of-range payers route to lane 0
-  and are rejected as malformed without indexing account state.
+- The settlement thread sorts handoffs by account, validates lane outbox
+  totals against handoff totals, assembles one close per epoch, stores it, and
+  stages per-lane credits in unbounded channels and dispatches the close to
+  the selected validator mode. Lanes do not wait for close validation;
+  backpressure counts only a lane that finds prior-epoch credits unavailable
+  at its `try_recv` boundary.
+- Concurrent validator workers receive closes over an unbounded channel;
+  deferred validation runs in epoch order at shutdown. Each Bajillion close
+  carries its previous checkpoint so validation is independent.
+- `Authorizer::handoff_credit_total` is a required inferred API addition:
+  because generic handoffs are opaque, the engine needs an authorizer-provided
+  total to compare with accepted outbox credits.
+- `EngineReport.valid` is false when any close is invalid, settlement credit
+  accounting mismatches, or `faults > 0`.
+- On shutdown, terminal handoffs with activity produce a final close through
+  the same close-store and validator path; idle terminal reports add no close.
+- PR 4 lane-count parity and Immediate adapter parity remain the regression
+  gates; `Scenario::validate` and earlier reports are unchanged.
 
 Verification on the shared Linux cloud VM (Intel Xeon, 8 logical CPUs,
 31.3 GiB RAM), `rustc 1.95.0 (59807616e 2026-04-14)`:
 
 ```sh
-cargo test -p payments-engine -- --nocapture  # 8 passed; parity table in docs/evidence/operator/pr4-lanes.md
-cargo test -p payments-core -p payments-commonware -p payments-client  # 34 core, 7 commonware unit, 3 commonware integration, 2 client passed
+cargo test -p payments-engine -p payments-commonware  # 20 engine; 8 commonware unit + 3 integration passed
 cargo fmt --all --check  # passed
 cargo clippy --workspace --all-targets -- -D warnings  # passed
-cargo test --workspace  # final rerun: 72 passed, 0 failed; first run hit the timing-sensitive saturation test
-cargo test -p payments-bench saturation::tests::a_light_load_is_sustainable_and_an_overload_is_not -- --exact  # 1 passed on second isolated attempt
+cargo test --workspace  # 81 passed, 0 failed on prior PR5 state; saturation passed
 cargo run --release -p payments-core --bin smoke -- scenarios/smoke.toml  # passed; all invariants true
 cargo run --release -p payments-core --bin smoke -- scenarios/m0-uniform-10k.toml  # passed; all invariants true
 cargo run --release -p payments-core --bin replay -- scenarios/m0-uniform-10k.toml --batch-size 100  # all 3 strategies matched
 cargo run --release -p payments-core --bin replay -- scenarios/m0-repeated-pairs-10k.toml --batch-size 100  # all 3 strategies matched
-cargo run --release -p payments-bench --bin finite -- bench/smoke.toml /tmp/payments-smoke  # 3 records written
+cargo run --release -p payments-bench --bin finite -- bench/smoke.toml /home/ubuntu/pr5-smoke  # 3 records, all valid
+cargo run --release -p payments-bench --bin finite -- bench/m3-smoke.toml /home/ubuntu/pr5-m3-smoke  # 8 records, all valid
 git diff --check  # passed
 ```
 
-The initial workspace run failed in the existing saturation test's timing
-condition (`left: 528`, `right: 525`). Its first isolated rerun exceeded the
-queue-slope threshold; the next isolated run passed, as did the final full
-workspace rerun (72 passed, 0 failed). `payments-bench` files are unchanged
-from the PR 3 base; the gateway model does exercise the shared core admission
-path changed here, so no performance-regression conclusion is drawn from the
-intermittent test. Evidence and the lane-count table are in
-`docs/evidence/operator/pr4-lanes.md`. Recommended next increment: Operator
-Phase 2, PR 5, close assembly and validation.
+The PR 5 shutdown follow-up added `shutdown_with_closes()` to return closes not
+already retrieved by `take_close()`, while preserving `shutdown()` as a
+report-only wrapper. Active terminal handoffs produce a close byte-identical
+to an explicit `end_epoch(0)` plus `take_close(0)` run; an idle terminal
+report creates no close. The regression also asserts that prior retrieval does
+not prevent deferred validation. Follow-up verification on the shared Linux
+cloud VM: `cargo test -p payments-engine -p payments-commonware` passed (20
+engine tests, 8 commonware unit tests, 3 integration tests); `cargo fmt --all
+--check`, `cargo clippy --workspace --all-targets -- -D warnings`, and
+`git diff --check` passed.
+
+The finite smoke output was directed to persistent, PR-specific directories:
+the prescribed `/tmp/payments-smoke` directory already existed, so it was not
+overwritten. The first engine run found that normal settlement produced
+backpressure events because credits were staged only after a lane pickup;
+settlement now stages credits as soon as reports complete, and both normal and
+blocked-settlement tests pass. `cargo clippy` also prompted grouping settlement
+inputs in a context struct. Full parity data, validator outcomes, finite smoke
+validity, and the inferred handoff-total API choice are in
+`docs/evidence/operator/pr5-settlement.md`. No Commonware API conflict was
+found; no new external package version or `unsafe` was added. Recommended
+next increment: Operator Phase 2, PR 6.
+
+## Previous Increment (operator Phase 2, PR 4)
+
+**Sender-owned lanes**
+
+Status: Complete; PR #25 (unmerged).
+
+Scope: add `payments-engine` with bounded sender lanes, per-lane admission and
+authorizer state, the shared Bajillion approval path, and deferred-credit
+handoff. Preserve the check order through core `AdmissionState` and
+`BalanceBook`; keep `Scenario::validate` unchanged and reject an initial total
+supply above `u64::MAX` in `Engine::new`. `Immediate` is supported only with
+one lane. Evidence: `docs/evidence/operator/pr4-lanes.md`.
+
+- The prior credits thread routed accepted deferred credits at the beginning
+  of epoch `e+2`; PR 5 replaced it with settlement.
+- `Scenario::validate` was unchanged. Out-of-range payers route to lane 0 and
+  are rejected as malformed without indexing account state.
+- The PR 4 gate covered lane counts 1, 2, 4, 6, and 8 on uniform,
+  repeated-pairs, hot-recipient, and tight-balance scenarios.
 
 PR #25 reviewer follow-up: the engine and legacy adapter bind signed request
 fields to the submitted payer/payee/amount before sequence or balance checks.
@@ -428,4 +470,4 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
 
 ## Recommended Next Increment
 
-Phase 1 PR 3: build the client crate and shared approval logic.
+Operator Phase 2, PR 6: drivers, pinning, and benchmark runs.
