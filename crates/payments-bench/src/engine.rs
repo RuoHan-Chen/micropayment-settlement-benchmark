@@ -28,11 +28,11 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     error::Error,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     sync::{
         mpsc::{self, Receiver, Sender},
         Arc, Mutex,
     },
-    sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -797,6 +797,12 @@ fn driver_limit_reason(
     }
 }
 
+struct DriverRuntime {
+    pinning: Pinning,
+    watchdog: Arc<Watchdog>,
+    max_run: Duration,
+}
+
 struct ClosedOutput {
     report: EngineReport,
     outcomes: Vec<TimedOutcome>,
@@ -812,15 +818,17 @@ fn run_closed(
     scenario: Scenario,
     run: EngineRunConfig,
     queue_capacity: usize,
-    pinning: Pinning,
-    watchdog: Arc<Watchdog>,
-    max_run: Duration,
+    runtime: DriverRuntime,
     payments: Vec<Payment>,
     requests: Vec<Option<Box<SignedRequest>>>,
 ) -> Result<ClosedOutput, String> {
+    let DriverRuntime {
+        pinning,
+        watchdog,
+        max_run,
+    } = runtime;
     let completed = Arc::new(AtomicU64::new(0));
-    let (sinks, receiver, starts, start_times) =
-        timed_sinks(run.lanes, payments.len(), completed);
+    let (sinks, receiver, starts, start_times) = timed_sinks(run.lanes, payments.len(), completed);
     let worker_start_times = Arc::clone(&start_times);
     let worker = thread::spawn(move || {
         pinning.apply_driver();
@@ -932,19 +940,22 @@ fn run_open(
     scenario: Scenario,
     run: EngineRunConfig,
     config: &EngineBenchConfig,
-    pinning: Pinning,
-    watchdog: Arc<Watchdog>,
+    runtime: DriverRuntime,
     payments: &[Payment],
     mut requests: Vec<Option<Box<SignedRequest>>>,
     rate: f64,
 ) -> Result<OpenOutput, String> {
+    let DriverRuntime {
+        pinning,
+        watchdog,
+        max_run,
+    } = runtime;
     let total_seconds = config.warmup_seconds + config.measure_seconds;
     let offered_total = (rate * total_seconds).ceil() as usize;
     if offered_total > payments.len() {
         return Err("open-loop point offers more payments than the scenario contains".to_string());
     }
     let first_measured = (rate * config.warmup_seconds).ceil() as usize;
-    let offered_in_window = offered_total.saturating_sub(first_measured);
     let lanes = run.lanes;
     let accounts = scenario.accounts;
     let completed = Arc::new(AtomicU64::new(0));
@@ -1013,7 +1024,6 @@ fn run_open(
     pinning.apply_driver_scheduler();
     let start = Instant::now();
     let end = start + Duration::from_secs_f64(total_seconds);
-    let max_run = Duration::from_secs_f64(config.limits.max_run_seconds);
     let run_deadline = start + max_run;
     let sample_interval = Duration::from_millis(config.queue_sample_interval_ms);
     let mut next_position = 0usize;
@@ -1073,7 +1083,10 @@ fn run_open(
         } else {
             end
         };
-        let next_event = next_arrival.min(start + next_sample).min(end).min(run_deadline);
+        let next_event = next_arrival
+            .min(start + next_sample)
+            .min(end)
+            .min(run_deadline);
         wait_until(next_event);
     }
     let measurement_end = limit_reason.map_or(end, |_| Instant::now());
@@ -1463,9 +1476,11 @@ fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error
                 scenario.clone(),
                 run.clone(),
                 config.queue_capacity,
-                pinning.clone(),
-                Arc::clone(watchdog),
-                Duration::from_secs_f64(config.limits.max_run_seconds),
+                DriverRuntime {
+                    pinning: pinning.clone(),
+                    watchdog: Arc::clone(watchdog),
+                    max_run: Duration::from_secs_f64(config.limits.max_run_seconds),
+                },
                 payments,
                 requests,
             )
@@ -1498,16 +1513,30 @@ fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error
         }
         DriverKind::Open => {
             let rate = offered_rate.ok_or("open-loop run has no offered rate")?;
-            let output = run_open(
-                scenario.clone(),
-                run.clone(),
-                config,
-                pinning.clone(),
-                Arc::clone(watchdog),
-                &input.payments,
-                requests,
-                rate,
-            )
+            let scheduler_scenario = scenario.clone();
+            let scheduler_run = run.clone();
+            let scheduler_runtime = DriverRuntime {
+                pinning: pinning.clone(),
+                watchdog: Arc::clone(watchdog),
+                max_run: Duration::from_secs_f64(config.limits.max_run_seconds),
+            };
+            let scheduler_payments = &input.payments;
+            let output = thread::scope(|scope| {
+                scope
+                    .spawn(move || {
+                        run_open(
+                            scheduler_scenario,
+                            scheduler_run,
+                            config,
+                            scheduler_runtime,
+                            scheduler_payments,
+                            requests,
+                            rate,
+                        )
+                    })
+                    .join()
+            })
+            .map_err(|_| "open-loop scheduler thread panicked".to_string())?
             .map_err(|error| format!("open run failed: {error}"))?;
             let open = OpenMetrics {
                 queue_samples: output.queue_samples,
@@ -1811,8 +1840,8 @@ final_queue_limit = 0.01
 
     #[test]
     fn time_limit_stops_closed_run_and_records_invalidity() {
-        let config_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../bench/engine-smoke.toml");
+        let config_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench/engine-smoke.toml");
         let mut config = EngineBenchConfig::load(&config_path).unwrap();
         config.runs.truncate(1);
         config.warmup = 0;
