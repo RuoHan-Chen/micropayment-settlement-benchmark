@@ -169,8 +169,9 @@ def e3(root, output, summary):
     for name, values in series.items():
         if name.startswith("engine"):
             checked = [rate for rate in rates if old.get(rate) is not None and old[rate] > 10.0]
-            verdict[name] = {"rates_where_inline_exceeds_10ms": checked,
-                             "confirmed": bool(checked) and all(values.get(r) is not None and values[r] <= 10.0 for r in checked)}
+            per_rate = {r: values.get(r) is not None and values[r] <= 10.0 for r in checked}
+            verdict[name] = {"rates_where_inline_exceeds_10ms": checked, "engine_at_or_under_10ms": per_rate,
+                             "confirmed": bool(checked) and all(per_rate.values())}
     summary["E3"] = {"median_p99_ms": series, "verdict": verdict,
                      "inline_runs": len(inline), "engine_runs": len(engine)}
     figure, axis = plt.subplots(figsize=(6, 4))
@@ -228,7 +229,8 @@ def parse_perf(path):
     for line in Path(path).read_text().splitlines():
         match = re.match(r"\s*([0-9.]+)%\s+\[[^\]]+\]\s+(.*\S)", line)
         if match:
-            rows.append((float(match.group(1)), match.group(2)))
+            symbol = re.sub(r"(\s+-)+\s*$", "", match.group(2))
+            rows.append((float(match.group(1)), symbol))
     return rows
 
 
@@ -288,6 +290,8 @@ def e10(root, output, summary):
         axis.bar(labels, [result[l]["median_settled_throughput"] for l in labels], label="through final close")
         axis.scatter(labels, [result[l]["predicted_cap"] for l in labels], color="red", zorder=3,
                      label="predicted cap V x 32,000")
+        axis.scatter(labels, [result[l]["median_accepted_per_second"] for l in labels], color="black",
+                     marker="_", s=600, zorder=3, label="approval rate (lanes)")
         axis.set_ylabel("payments/s (median, finite completion)")
         axis.set_title(f"E10 concurrent validators ({MACHINE})", fontsize=9)
         axis.legend(fontsize=7)

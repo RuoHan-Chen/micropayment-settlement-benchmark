@@ -206,7 +206,7 @@ impl EngineBenchConfig {
         if !(limits.max_rss_gib > 0.0
             && limits.max_rss_gib <= 12.0
             && limits.max_run_seconds > 0.0
-            && limits.max_run_seconds <= 60.0)
+            && limits.max_run_seconds <= 120.0)
             || limits.rss_sample_interval_ms == 0
             || limits.rss_sample_interval_ms > 1_000
         {
