@@ -25,7 +25,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     error::Error,
     path::{Path, PathBuf},
     sync::{
@@ -334,10 +334,13 @@ struct Pinning {
 }
 
 impl Pinning {
-    fn new(lanes: usize, validators: usize) -> Self {
-        let planned = cpu_assignments(lanes, validators);
+    fn new(lanes: usize, validators: usize, open_scheduler: bool) -> Self {
+        let mut planned = cpu_assignments(lanes, validators);
+        if open_scheduler {
+            planned.insert("driver_scheduler".to_string(), 0);
+        }
         let available = thread::available_parallelism().map_or(1, |value| value.get());
-        let required = planned.len();
+        let required = planned.values().copied().collect::<BTreeSet<_>>().len();
         let initial_reason = (available < required).then(|| {
             format!("available_parallelism reports {available} CPUs; {required} are required")
         });
@@ -380,6 +383,10 @@ impl Pinning {
 
     fn apply_driver(&self) {
         self.apply("driver");
+    }
+
+    fn apply_driver_scheduler(&self) {
+        self.apply("driver_scheduler");
     }
 
     fn thread_hook(&self) -> Option<Arc<dyn Fn(ThreadRole) + Send + Sync>> {
@@ -901,13 +908,14 @@ fn run_open(
     let (ready_sender, ready_receiver) = mpsc::channel::<Result<(), String>>();
     let worker_scenario = scenario.clone();
     let queue_capacity = config.queue_capacity;
+    let worker_pinning = pinning.clone();
     let worker = thread::spawn(move || {
-        pinning.apply_driver();
+        worker_pinning.apply_driver();
         let engine = match create_engine(
             worker_scenario.clone(),
             &run,
             queue_capacity,
-            &pinning,
+            &worker_pinning,
             sinks,
         ) {
             Ok(engine) => engine,
@@ -944,6 +952,7 @@ fn run_open(
         .recv()
         .map_err(|_| "open-loop driver failed before becoming ready".to_string())??;
 
+    pinning.apply_driver_scheduler();
     let start = Instant::now();
     let end = start + Duration::from_secs_f64(total_seconds);
     let max_run = Duration::from_secs_f64(config.limits.max_run_seconds);
@@ -1392,7 +1401,7 @@ fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error
     } = context;
     let requests = prepare_requests(scenario, &input.payments, &input.decisions);
     let validators = run.validator.threads();
-    let pinning = Pinning::new(run.lanes, validators);
+    let pinning = Pinning::new(run.lanes, validators, driver == DriverKind::Open);
     let measured = match driver {
         DriverKind::Closed => {
             let payments = input.payments.clone();
@@ -1653,6 +1662,10 @@ final_queue_limit = 0.01
         assert_eq!(assignments["lane_0"], 2);
         assert_eq!(assignments["lane_1"], 3);
         assert_eq!(assignments["validator_0"], 4);
+
+        let open = Pinning::new(2, 1, true);
+        assert_eq!(open.planned["driver_scheduler"], assignments["driver"]);
+        assert!(open.actual.lock().unwrap().contains_key("driver_scheduler"));
     }
 
     #[test]
