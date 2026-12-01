@@ -9,6 +9,7 @@ commonware-clearing = "=2026.11.0"
 commonware-cryptography = "=2026.11.0"
 commonware-parallel = "=2026.11.0"
 payments-core = { path = "../payments-core" }
+payments-client = { path = "../payments-client" }
 commonware-codec = "=2026.11.0"
 
 [dev-dependencies]

@@ -2828,6 +2828,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "payments-client"
+version = "0.1.0"
+dependencies = [
+ "commonware-clearing",
+ "commonware-cryptography",
+ "payments-commonware",
+ "payments-core",
+]
+
+[[package]]
 name = "payments-commonware"
 version = "0.1.0"
 dependencies = [
@@ -2835,6 +2845,7 @@ dependencies = [
  "commonware-codec",
  "commonware-cryptography",
  "commonware-parallel",
+ "payments-client",
  "payments-core",
  "serde_json",
  "toml 0.8.23",
