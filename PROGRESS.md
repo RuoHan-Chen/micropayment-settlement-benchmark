@@ -31,6 +31,11 @@ metrics use scheduled-arrival time; every point has Amendment 1 pass flags.
 The outcome sink correlates duplicate payment IDs with each lane's FIFO submit
 positions, since IDs may repeat in generated traces.
 
+PR #27 finding 2 follow-up: the watchdog starts before trace preparation. Both
+drivers poll the memory/swap watchdog and run-time limit during submission,
+stop further arrivals when a limit trips, shut down the engine, and write an
+invalid record with its `limit_reason`.
+
 Verification on the shared Linux cloud VM (Intel Xeon, 8 logical CPUs,
 31.3 GiB RAM), `rustc 1.95.0 (59807616e 2026-04-14)`:
 

@@ -38,6 +38,7 @@ use std::{
 
 const SHUFFLE_SEED: u64 = 0x6f70_6572_6174_6f72;
 const DEFAULT_QUEUE_CAPACITY: usize = 256;
+const SAFETY_CHECK_INTERVAL: usize = 1_024;
 
 type BajillionEngine = Engine<BajillionAuthorizer, BajillionSettler, BajillionValidator>;
 
@@ -498,6 +499,7 @@ pub struct EngineRecord {
     pub engine_valid: bool,
     pub faults: u64,
     pub valid: bool,
+    pub limit_reason: Option<String>,
     pub seed: u64,
     #[serde(flatten)]
     pub environment: Environment,
@@ -746,6 +748,20 @@ fn finish_epochs(
     Ok(())
 }
 
+fn driver_limit_reason(
+    watchdog: &Watchdog,
+    start: Instant,
+    max_run: Duration,
+) -> Option<&'static str> {
+    if watchdog.over_limit() {
+        Some("memory_or_swap_limit")
+    } else if start.elapsed() > max_run {
+        Some("time_limit")
+    } else {
+        None
+    }
+}
+
 struct ClosedOutput {
     report: EngineReport,
     outcomes: Vec<TimedOutcome>,
@@ -753,6 +769,7 @@ struct ClosedOutput {
     expected_outcomes: usize,
     execution_seconds: f64,
     cpu_seconds: f64,
+    limit_reason: Option<&'static str>,
 }
 
 fn run_closed(
@@ -760,6 +777,8 @@ fn run_closed(
     run: EngineRunConfig,
     queue_capacity: usize,
     pinning: Pinning,
+    watchdog: Arc<Watchdog>,
+    max_run: Duration,
     payments: Vec<Payment>,
     requests: Vec<Option<Box<SignedRequest>>>,
 ) -> Result<ClosedOutput, String> {
@@ -772,7 +791,12 @@ fn run_closed(
         let start = Instant::now();
         let mut first_submit = None;
         let mut next_epoch = 0;
+        let mut submitted_count = 0;
+        let mut limit_reason = driver_limit_reason(&watchdog, start, max_run);
         for (position, (payment, request)) in payments.iter().zip(requests).enumerate() {
+            if limit_reason.is_some() {
+                break;
+            }
             let submitted = Instant::now();
             first_submit.get_or_insert(submitted);
             record_start(
@@ -786,19 +810,31 @@ fn run_closed(
             engine
                 .submit(payment.clone(), request.map(|request| *request))
                 .map_err(|error| error.to_string())?;
+            submitted_count = position + 1;
             mark_boundary(&engine, &scenario, position, &mut next_epoch)?;
+            if position.is_multiple_of(SAFETY_CHECK_INTERVAL) {
+                limit_reason = driver_limit_reason(&watchdog, start, max_run);
+            }
         }
-        finish_epochs(&engine, &scenario, payments.len(), next_epoch)?;
+        finish_epochs(&engine, &scenario, submitted_count, next_epoch)?;
         let report = engine.shutdown().map_err(|error| error.to_string())?;
         Ok::<_, String>((
             report,
             first_submit,
-            payments.len(),
+            submitted_count,
             start.elapsed().as_secs_f64(),
             process_cpu_seconds() - cpu_start,
+            limit_reason,
         ))
     });
-    let (report, first_submit, expected_outcomes, execution_seconds, cpu_seconds) = worker
+    let (
+        report,
+        first_submit,
+        expected_outcomes,
+        execution_seconds,
+        cpu_seconds,
+        limit_reason,
+    ) = worker
         .join()
         .map_err(|_| "closed-loop driver thread panicked".to_string())??;
     let mut outcomes = receiver.into_iter().collect::<Vec<_>>();
@@ -810,6 +846,7 @@ fn run_closed(
         expected_outcomes,
         execution_seconds,
         cpu_seconds,
+        limit_reason,
     })
 }
 
@@ -836,6 +873,7 @@ struct OpenOutput {
     wall_seconds: f64,
     execution_seconds: f64,
     cpu_seconds: f64,
+    limit_reason: Option<&'static str>,
 }
 
 fn run_open(
@@ -843,6 +881,7 @@ fn run_open(
     run: EngineRunConfig,
     config: &EngineBenchConfig,
     pinning: Pinning,
+    watchdog: Arc<Watchdog>,
     payments: &[Payment],
     mut requests: Vec<Option<Box<SignedRequest>>>,
     rate: f64,
@@ -907,12 +946,19 @@ fn run_open(
 
     let start = Instant::now();
     let end = start + Duration::from_secs_f64(total_seconds);
+    let max_run = Duration::from_secs_f64(config.limits.max_run_seconds);
+    let run_deadline = start + max_run;
     let sample_interval = Duration::from_millis(config.queue_sample_interval_ms);
     let mut next_position = 0usize;
     let mut next_sample = Duration::from_secs_f64(config.warmup_seconds);
     let mut queue_samples = Vec::new();
-    loop {
+    let mut limit_reason = None;
+    'schedule: loop {
         let now = Instant::now();
+        if let Some(reason) = driver_limit_reason(&watchdog, start, max_run) {
+            limit_reason = Some(reason);
+            break;
+        }
         while next_position < offered_total {
             let offset = Duration::from_nanos((next_position as f64 / rate * 1e9) as u64);
             let scheduled_at = start + offset;
@@ -937,6 +983,12 @@ fn run_open(
                     "open-loop driver stopped before all arrivals were submitted".to_string()
                 })?;
             next_position += 1;
+            if (next_position - 1).is_multiple_of(SAFETY_CHECK_INTERVAL) {
+                if let Some(reason) = driver_limit_reason(&watchdog, start, max_run) {
+                    limit_reason = Some(reason);
+                    break 'schedule;
+                }
+            }
         }
         while start + next_sample <= now && start + next_sample <= end {
             queue_samples.push(queue_sample(
@@ -956,18 +1008,25 @@ fn run_open(
         } else {
             end
         };
-        let next_event = next_arrival.min(start + next_sample).min(end);
+        let next_event = next_arrival.min(start + next_sample).min(end).min(run_deadline);
         wait_until(next_event);
     }
+    let measurement_end = limit_reason.map_or(end, |_| Instant::now());
+    let measurement_end_offset = measurement_end.saturating_duration_since(start);
+    let scheduled_limit = if limit_reason.is_some() {
+        next_position
+    } else {
+        offered_total
+    };
     if queue_samples
         .last()
-        .is_none_or(|(time, _)| (*time - total_seconds).abs() > f64::EPSILON)
+        .is_none_or(|(time, _)| (*time - measurement_end_offset.as_secs_f64()).abs() > f64::EPSILON)
     {
         queue_samples.push(queue_sample(
             start,
-            Duration::from_secs_f64(total_seconds),
+            measurement_end_offset,
             rate,
-            offered_total,
+            scheduled_limit,
             &completion_times,
         ));
     }
@@ -981,7 +1040,6 @@ fn run_open(
     let execution_seconds = start.elapsed().as_secs_f64();
     let mut outcomes = receiver.into_iter().collect::<Vec<_>>();
     outcomes.sort_by_key(|outcome| outcome.position.unwrap_or(usize::MAX));
-    let measurement_end = start + Duration::from_secs_f64(total_seconds);
     let accepted_in_window = outcomes
         .iter()
         .filter(|outcome| {
@@ -1004,14 +1062,15 @@ fn run_open(
         queue_samples,
         queue_final_depth,
         queue_max_depth,
-        offered_total,
+        offered_total: next_position,
         first_measured,
-        offered_in_window,
+        offered_in_window: next_position.saturating_sub(first_measured),
         accepted_in_window,
-        measurement_end: end,
+        measurement_end,
         wall_seconds: execution_seconds,
         execution_seconds,
         cpu_seconds,
+        limit_reason,
     })
 }
 
@@ -1116,6 +1175,13 @@ fn build_record(context: RecordContext<'_>, output: DriverOutput) -> EngineRecor
         watchdog,
     } = context;
     let (pinned, pinning_reason, cpu_assignment) = pinning.result();
+    let mut limit_reason = output.limit_reason.map(str::to_string);
+    if limit_reason.is_none() && watchdog.over_limit() {
+        limit_reason = Some("memory_or_swap_limit".to_string());
+    }
+    if limit_reason.is_none() && output.execution_seconds > config.limits.max_run_seconds {
+        limit_reason = Some("time_limit".to_string());
+    }
     let mut outcomes = output.outcomes;
     outcomes.sort_by_key(|outcome| outcome.position.unwrap_or(usize::MAX));
     let outcome_count_matches = outcomes.len() == output.expected_outcomes;
@@ -1157,11 +1223,9 @@ fn build_record(context: RecordContext<'_>, output: DriverOutput) -> EngineRecor
         .count() as u64;
     let rejected = outcomes.len() as u64 - accepted;
     let actual_balances_match = output.report.balances == expected_balances;
-    let run_within_limits =
-        output.execution_seconds <= config.limits.max_run_seconds && !watchdog.over_limit();
     let correctness_valid =
         correct && outcome_count_matches && actual_balances_match && output.report.valid;
-    let valid = correctness_valid && run_within_limits;
+    let valid = correctness_valid && limit_reason.is_none();
     let mut latencies = outcomes
         .iter()
         .filter_map(|outcome| outcome.latency_ns)
@@ -1219,6 +1283,7 @@ fn build_record(context: RecordContext<'_>, output: DriverOutput) -> EngineRecor
         engine_valid: output.report.valid,
         faults: output.report.faults,
         valid,
+        limit_reason,
         seed: scenario.seed,
         environment: environment.clone(),
     };
@@ -1296,6 +1361,7 @@ struct DriverOutput {
     cpu_seconds: f64,
     expected_outcomes: usize,
     open: Option<OpenMetrics>,
+    limit_reason: Option<&'static str>,
 }
 
 struct RunPointContext<'a> {
@@ -1308,7 +1374,7 @@ struct RunPointContext<'a> {
     order_index: usize,
     offered_rate: Option<f64>,
     environment: &'a Environment,
-    watchdog: &'a Watchdog,
+    watchdog: &'a Arc<Watchdog>,
 }
 
 fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error>> {
@@ -1335,6 +1401,8 @@ fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error
                 run.clone(),
                 config.queue_capacity,
                 pinning.clone(),
+                Arc::clone(watchdog),
+                Duration::from_secs_f64(config.limits.max_run_seconds),
                 payments,
                 requests,
             )
@@ -1360,6 +1428,7 @@ fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error
                 cpu_seconds,
                 expected_outcomes: output.expected_outcomes,
                 open: None,
+                limit_reason: output.limit_reason,
             }
         }
         DriverKind::Open => {
@@ -1369,6 +1438,7 @@ fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error
                 run.clone(),
                 config,
                 pinning.clone(),
+                Arc::clone(watchdog),
                 &input.payments,
                 requests,
                 rate,
@@ -1397,6 +1467,7 @@ fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error
                 cpu_seconds,
                 expected_outcomes,
                 open: Some(open),
+                limit_reason: output.limit_reason,
             }
         }
     };
@@ -1415,7 +1486,7 @@ fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error
             pinning: &pinning,
             expected_balances: &expected_balances,
             environment,
-            watchdog,
+            watchdog: watchdog.as_ref(),
         },
         measured,
     ))
@@ -1427,6 +1498,10 @@ pub fn run_bench(
     output: &Path,
 ) -> Result<bool, Box<dyn Error>> {
     let scenario = config.load_scenario(config_path)?;
+    let watchdog = Arc::new(Watchdog::start(
+        (config.limits.max_rss_gib * (1u64 << 30) as f64) as u64,
+        Duration::from_millis(config.limits.rss_sample_interval_ms),
+    ));
     let scenario_path = config_path
         .parent()
         .unwrap_or(Path::new("."))
@@ -1438,15 +1513,11 @@ pub fn run_bench(
             "warning: debug build; engine results are smoke checks, not performance measurements"
         );
     }
-    let watchdog = Watchdog::start(
-        (config.limits.max_rss_gib * (1u64 << 30) as f64) as u64,
-        Duration::from_millis(config.limits.rss_sample_interval_ms),
-    );
     let mut records = Vec::new();
     let mut valid = true;
     let mut order_rng = ChaCha8Rng::seed_from_u64(SHUFFLE_SEED);
 
-    for warmup_index in 0..config.warmup {
+    'warmups: for warmup_index in 0..config.warmup {
         let mut order = (0..config.runs.len()).collect::<Vec<_>>();
         order.shuffle(&mut order_rng);
         for run_index in order {
@@ -1471,6 +1542,9 @@ pub fn run_bench(
                     watchdog: &watchdog,
                 })?;
                 if !warmup.valid {
+                    if warmup.limit_reason.is_some() || watchdog.over_limit() {
+                        break 'warmups;
+                    }
                     return Err(format!("warmup {warmup_index} was invalid").into());
                 }
             }
@@ -1640,5 +1714,36 @@ final_queue_limit = 0.01
         let source = format!("{VALID_CONFIG}\nunknown = true\n");
         let error = toml::from_str::<EngineBenchConfig>(&source).unwrap_err();
         assert!(error.to_string().contains("unknown field `unknown`"));
+    }
+
+    #[test]
+    fn time_limit_stops_closed_run_and_records_invalidity() {
+        let config_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../bench/engine-smoke.toml");
+        let mut config = EngineBenchConfig::load(&config_path).unwrap();
+        config.runs.truncate(1);
+        config.warmup = 0;
+        config.limits.max_run_seconds = 1e-12;
+        config.validate().unwrap();
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let output = std::env::temp_dir().join(format!(
+            "payments-engine-limit-{}-{nonce}",
+            std::process::id()
+        ));
+        let valid = run_bench(&config, &config_path, &output).unwrap();
+        assert!(!valid);
+
+        let line = std::fs::read_to_string(output.join("records.jsonl")).unwrap();
+        let record: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(record["valid"], false);
+        assert_eq!(record["limit_reason"], "time_limit");
+        let outcomes = record["accepted"].as_u64().unwrap() + record["rejected"].as_u64().unwrap();
+        assert!(outcomes < 10_000);
+
+        std::fs::remove_dir_all(output).unwrap();
     }
 }
