@@ -181,9 +181,7 @@ def e3(root, output, summary):
     summary["E3"] = {"median_p99_ms": series, "verdict": verdict,
                      "inline_runs": len(inline), "engine_runs": len(engine)}
     figure, axis = plt.subplots(figsize=(6, 4))
-    for name, values in series.items():
-        xs = [r for r in rates if values.get(r) is not None and values[r] != float("inf")]
-        axis.plot(xs, [values[r] for r in xs], "o-", label=name)
+    plot_p99_series(axis, {name: {r: v for r, v in values.items() if v is not None} for name, values in series.items()})
     axis.axhline(10.0, color="red", linewidth=0.8, label="10 ms limit")
     axis.set_yscale("log")
     axis.set_xlabel("offered payments/s")
@@ -195,6 +193,23 @@ def e3(root, output, summary):
     plt.close(figure)
 
 
+def plot_p99_series(axis, series):
+    """Plot median p99 per rate; censored rates break the line and show as markers at the top."""
+    finite_values = [v for values in series.values() for v in values.values()
+                     if v is not None and v != float("inf")]
+    top = max(finite_values, default=10.0) * 3
+    labelled = False
+    for name, values in series.items():
+        rates = sorted(values)
+        ys = [float("nan") if values[r] in (None, float("inf")) else values[r] for r in rates]
+        (line,) = axis.plot(rates, ys, "o-", label=name)
+        censored = [r for r in rates if values[r] == float("inf")]
+        if censored:
+            axis.scatter(censored, [top] * len(censored), marker="^", s=60, color=line.get_color(), zorder=3,
+                         label=None if labelled else "median p99 undefined (censored)")
+            labelled = True
+
+
 def amendment_pass(record):
     return bool(record.get("valid") and record.get("pass_correctness") and record.get("pass_p99")
                 and record.get("pass_final_queue") and record.get("pass_queue_slope"))
@@ -202,6 +217,7 @@ def amendment_pass(record):
 
 def e4(root, output, summary):
     result = {}
+    plotted = {}
     figure, axis = plt.subplots(figsize=(6, 4))
     for lanes in (4, 6):
         records = load(root / f"e4-latency-L{lanes}" / "records.jsonl") or []
@@ -217,8 +233,8 @@ def e4(root, output, summary):
         sustainable = [rate for rate in rates if points[rate]["sustainable"]]
         result[f"L{lanes}"] = {"points": points, "highest_sustainable_rate": max(sustainable) if sustainable else None,
                                "confirmed": bool(sustainable)}
-        finite = [r for r in rates if points[r]["median_p99_ms"] not in (None, float("inf"))]
-        axis.plot(finite, [points[r]["median_p99_ms"] for r in finite], "o-", label=f"L={lanes}")
+        plotted[f"L={lanes}"] = {r: points[r]["median_p99_ms"] for r in rates}
+    plot_p99_series(axis, plotted)
     axis.axhline(10.0, color="red", linewidth=0.8, label="10 ms limit")
     axis.set_yscale("log")
     axis.set_xlabel("offered payments/s")
@@ -321,6 +337,17 @@ def e8(root, summary, scaling):
                      "median_rate_per_lane_L4": lane_rate}
 
 
+def json_safe(value):
+    """Replace a censored (infinite) median with the string "censored"; strict JSON has no Infinity."""
+    if isinstance(value, float) and value == float("inf"):
+        return "censored"
+    if isinstance(value, dict):
+        return {key: json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_safe(item) for item in value]
+    return value
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
@@ -334,8 +361,9 @@ def main():
     e8(root, summary, scaling)
     e9(root, output, summary)
     e10(root, output, summary)
-    (output / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True, default=str) + "\n")
-    print(json.dumps(summary, indent=2, sort_keys=True, default=str))
+    text = json.dumps(json_safe(summary), indent=2, sort_keys=True, default=str, allow_nan=False)
+    (output / "summary.json").write_text(text + "\n")
+    print(text)
 
 
 if __name__ == "__main__":
