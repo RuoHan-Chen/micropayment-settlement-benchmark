@@ -344,9 +344,12 @@ def e5(root, output, summary):
                 busiest_busy.append(r["lane_busy_fraction"][hot])
                 others_busy.append(median(f for i, f in enumerate(r["lane_busy_fraction"]) if i != hot))
             predicted = rate[1] / busiest_share
+            one_lane = by_rep([r for r in records if r["lanes"] == 1], lambda r: r["accepted_per_second"])
+            speedup = paired_ratio(by_rep(rows, lambda r: r["accepted_per_second"]), one_lane)
             entry[f"L{lanes}"] = {
                 "runs": len(rows), "busiest_lane_share": busiest_share, "predicted_rate": predicted,
                 "measured_over_predicted": rate[lanes] / predicted,
+                "measured_over_predicted_95": [speedup["low"] * busiest_share, speedup["high"] * busiest_share],
                 "busiest_lane_busy_fraction": median(busiest_busy),
                 "other_lanes_busy_fraction": median(others_busy)}
         result[f"{share}%"] = entry

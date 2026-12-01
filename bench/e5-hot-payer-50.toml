@@ -14,6 +14,6 @@ queue_capacity = 256
 
 [limits]
 max_rss_gib = 12.0
-# Raised from 60 s: the hot sender's per-request admit cost grows with its distinct receivers per epoch (O(k) combine + Merkle root), so L=1 exceeds 120 s.
+# Raised from 60 s: the hot sender's per-request admit cost grows with its distinct receivers per epoch (O(k) combine + Merkle root), so the L=1 warm-up exceeded 60 s (measured L=1 runs take 56-59 s).
 max_run_seconds = 120.0
 rss_sample_interval_ms = 100

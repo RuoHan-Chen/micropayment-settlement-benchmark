@@ -8,22 +8,22 @@ Machine: shared Linux cloud-agent VM, 8 logical CPUs, threads pinned. Closed loo
 
 ![E5](../../../results/linux-smoke/operator/analysis/e5-hot-payer.png)
 
-| Hot share | L | Median /s | Predicted /s | Measured ÷ predicted | Busiest lane busy | Other lanes busy (median) |
+| Hot share | L | Median /s | Predicted /s | Measured ÷ predicted (95% interval) | Busiest lane busy | Other lanes busy (median) |
 |---|---:|---:|---:|---:|---:|---:|
 | 10% | 1 | 16,758 | | | | |
-| 10% | 4 | 43,601 | 51,605 | 0.84 | 0.97 | 0.56 |
-| 10% | 6 | 54,251 | 67,067 | 0.81 | 0.97 | 0.47 |
+| 10% | 4 | 43,601 | 51,605 | 0.84 (0.83–0.90) | 0.97 | 0.56 |
+| 10% | 6 | 54,251 | 67,067 | 0.81 (0.70–0.84) | 0.97 | 0.47 |
 | 25% | 1 | 12,446 | | | | |
-| 25% | 4 | 20,623 | 28,485 | 0.72 | 0.98 | 0.23 |
-| 25% | 6 | 22,330 | 33,274 | 0.67 | 0.98 | 0.17 |
+| 25% | 4 | 20,623 | 28,485 | 0.72 (0.69–0.90) | 0.98 | 0.23 |
+| 25% | 6 | 22,330 | 33,274 | 0.67 (0.67–0.83) | 0.98 | 0.17 |
 | 50% | 1 | 6,993 | | | | |
-| 50% | 4 | 7,974 | 11,212 | 0.71 | 0.99 | 0.06 |
-| 50% | 6 | 8,222 | 12,001 | 0.69 | 0.99 | 0.04 |
+| 50% | 4 | 7,974 | 11,212 | 0.71 (0.67–0.72) | 0.99 | 0.06 |
+| 50% | 6 | 8,222 | 12,001 | 0.69 (0.67–0.72) | 0.99 | 0.04 |
 
 **Result: the busiest-lane cap is confirmed, but the quantitative prediction is refuted.**
 - **Busy fractions:** the lane holding account 0 runs 97–99% busy, while the other lanes are mostly idle (4–56%).
 - **Adding lanes barely helps once the hot share is large:** at 50%, going from 4 to 6 lanes adds 3%.
-- **Below the prediction:** every measured rate falls 16–33% under rate(L=1) ÷ b, outside ±15%.
+- **Below the prediction:** every measured rate falls 16–33% under rate(L=1) ÷ b. The intervals of four of the six points lie entirely below 0.85; 10% and 25% at L=4 reach 0.90 and are inconclusive on their own. Intervals are paired bootstrap intervals for rate(L) ÷ rate(L=1) by repetition, scaled by b (b is the same in every repetition, because the trace is fixed).
 
 **Why: per-payment cost grows with the sender's activity in the epoch.** Commonware's `Verified::admit` merges the sender's cumulative per-epoch `Amounts` with the new batch, then recomputes their Merkle root (`commonware-clearing` 2026.11.0, `bajillion/payment.rs` and `amounts.rs`: `combine`, `root`). So one request costs O(k), where k is the number of distinct receivers the sender has paid so far this epoch. The hot sender pays about 100, 250 or 500 receivers per epoch, so its payments are the expensive ones.
 
