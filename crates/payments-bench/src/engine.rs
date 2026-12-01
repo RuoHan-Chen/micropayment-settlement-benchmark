@@ -32,6 +32,7 @@ use std::{
         mpsc::{self, Receiver, Sender},
         Arc, Mutex,
     },
+    sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -614,21 +615,19 @@ struct TimedOutcome {
 struct TimedSink {
     lane: usize,
     starts: StartQueues,
-    completion_times: Arc<Mutex<Vec<Instant>>>,
+    completed: Arc<AtomicU64>,
     sender: Sender<TimedOutcome>,
 }
 
 impl OutcomeSink for TimedSink {
     fn record(&mut self, payment_id: u64, decision: Decision) {
         let completed_at = Instant::now();
+        self.completed.fetch_add(1, Ordering::Relaxed);
         let start = self
             .starts
             .get(self.lane)
             .and_then(|starts| starts.lock().ok())
             .and_then(|mut starts| starts.pop_front());
-        if let Ok(mut completion_times) = self.completion_times.lock() {
-            completion_times.push(completed_at);
-        }
         let _ = self.sender.send(TimedOutcome {
             id: payment_id,
             position: start.map(|start| start.position),
@@ -642,7 +641,7 @@ impl OutcomeSink for TimedSink {
 
 fn timed_sinks(
     lanes: usize,
-    completion_times: Arc<Mutex<Vec<Instant>>>,
+    completed: Arc<AtomicU64>,
 ) -> (
     Vec<Box<dyn OutcomeSink>>,
     Receiver<TimedOutcome>,
@@ -659,7 +658,7 @@ fn timed_sinks(
             Box::new(TimedSink {
                 lane,
                 starts: Arc::clone(&starts),
-                completion_times: Arc::clone(&completion_times),
+                completed: Arc::clone(&completed),
                 sender: sender.clone(),
             }) as Box<dyn OutcomeSink>
         })
@@ -789,8 +788,8 @@ fn run_closed(
     payments: Vec<Payment>,
     requests: Vec<Option<Box<SignedRequest>>>,
 ) -> Result<ClosedOutput, String> {
-    let completion_times = Arc::new(Mutex::new(Vec::new()));
-    let (sinks, receiver, starts) = timed_sinks(run.lanes, completion_times);
+    let completed = Arc::new(AtomicU64::new(0));
+    let (sinks, receiver, starts) = timed_sinks(run.lanes, completed);
     let worker = thread::spawn(move || {
         pinning.apply_driver();
         let engine = create_engine(scenario.clone(), &run, queue_capacity, &pinning, sinks)?;
@@ -902,8 +901,8 @@ fn run_open(
     let offered_in_window = offered_total.saturating_sub(first_measured);
     let lanes = run.lanes;
     let accounts = scenario.accounts;
-    let completion_times = Arc::new(Mutex::new(Vec::new()));
-    let (sinks, receiver, starts) = timed_sinks(lanes, completion_times.clone());
+    let completed = Arc::new(AtomicU64::new(0));
+    let (sinks, receiver, starts) = timed_sinks(lanes, Arc::clone(&completed));
     let (message_sender, message_receiver) = mpsc::channel::<OpenMessage>();
     let (ready_sender, ready_receiver) = mpsc::channel::<Result<(), String>>();
     let worker_scenario = scenario.clone();
@@ -999,15 +998,12 @@ fn run_open(
                 }
             }
         }
-        while start + next_sample <= now && start + next_sample <= end {
-            queue_samples.push(queue_sample(
-                start,
-                next_sample,
-                rate,
-                offered_total,
-                &completion_times,
-            ));
-            next_sample += sample_interval;
+        let sample_at = Instant::now().min(end);
+        if start + next_sample <= sample_at {
+            queue_samples.push(queue_sample(start, sample_at, next_position, &completed));
+            while start + next_sample <= sample_at {
+                next_sample += sample_interval;
+            }
         }
         if now >= end {
             break;
@@ -1022,21 +1018,15 @@ fn run_open(
     }
     let measurement_end = limit_reason.map_or(end, |_| Instant::now());
     let measurement_end_offset = measurement_end.saturating_duration_since(start);
-    let scheduled_limit = if limit_reason.is_some() {
-        next_position
-    } else {
-        offered_total
-    };
     if queue_samples
         .last()
         .is_none_or(|(time, _)| (*time - measurement_end_offset.as_secs_f64()).abs() > f64::EPSILON)
     {
         queue_samples.push(queue_sample(
             start,
-            measurement_end_offset,
-            rate,
-            scheduled_limit,
-            &completion_times,
+            measurement_end,
+            next_position,
+            &completed,
         ));
     }
     message_sender
@@ -1097,22 +1087,19 @@ fn wait_until(deadline: Instant) {
     }
 }
 
+fn queue_depth(submitted: usize, completed: &AtomicU64) -> u64 {
+    (submitted as u64).saturating_sub(completed.load(Ordering::Relaxed))
+}
+
 fn queue_sample(
     start: Instant,
-    offset: Duration,
-    rate: f64,
-    offered_total: usize,
-    completion_times: &Arc<Mutex<Vec<Instant>>>,
+    sample_at: Instant,
+    submitted: usize,
+    completed: &AtomicU64,
 ) -> (f64, u64) {
-    let scheduled = ((offset.as_secs_f64() * rate).floor() as usize + 1).min(offered_total);
-    let sample_at = start + offset;
-    let completed = completion_times
-        .lock()
-        .map(|times| times.iter().filter(|time| **time <= sample_at).count())
-        .unwrap_or(0);
     (
-        offset.as_secs_f64(),
-        scheduled.saturating_sub(completed) as u64,
+        sample_at.saturating_duration_since(start).as_secs_f64(),
+        queue_depth(submitted, completed),
     )
 }
 
@@ -1680,12 +1667,12 @@ final_queue_limit = 0.01
                 at: Instant::now(),
             },
         ]))]);
-        let completion_times = Arc::new(Mutex::new(Vec::new()));
+        let completed = Arc::new(AtomicU64::new(0));
         let (sender, receiver) = mpsc::channel();
         let mut sink = TimedSink {
             lane: 0,
             starts,
-            completion_times,
+            completed: Arc::clone(&completed),
             sender,
         };
         sink.record(42, Decision::Accepted);
@@ -1695,6 +1682,15 @@ final_queue_limit = 0.01
             .map(|outcome| outcome.position.unwrap())
             .collect::<Vec<_>>();
         assert_eq!(positions, [3, 4]);
+        assert_eq!(completed.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn queue_depth_is_submitted_minus_completed() {
+        let completed = AtomicU64::new(3);
+        assert_eq!(queue_depth(10, &completed), 7);
+        completed.fetch_add(2, Ordering::Relaxed);
+        assert_eq!(queue_depth(10, &completed), 5);
     }
 
     #[test]
