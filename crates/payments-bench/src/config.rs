@@ -109,7 +109,9 @@ impl BenchConfig {
                     .and_then(|stem| stem.to_str())
                     .ok_or("scenario path has no file name")?
                     .to_string();
-                Ok((name, Scenario::load(base.join(relative))?))
+                let scenario = Scenario::load(base.join(relative))?;
+                scenario.require_immediate_spend_rule()?;
+                Ok((name, scenario))
             })
             .collect()
     }

@@ -29,6 +29,7 @@ pub struct Report {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Divergence {
+    UnsupportedSpendRule,
     TraceLength {
         expected: usize,
         actual: u64,
@@ -64,7 +65,12 @@ pub enum Divergence {
 
 impl fmt::Display for Divergence {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{self:?}")
+        match self {
+            Self::UnsupportedSpendRule => formatter.write_str(
+                "spend_rule deferred_two_epochs is supported only by the reference ledger and generator until the operator engine",
+            ),
+            _ => write!(formatter, "{self:?}"),
+        }
     }
 }
 
@@ -112,6 +118,9 @@ pub fn replay(
     batch_size: usize,
 ) -> Result<Report, Divergence> {
     assert!(batch_size > 0, "batch_size must be positive");
+    scenario
+        .require_immediate_spend_rule()
+        .map_err(|_| Divergence::UnsupportedSpendRule)?;
     strategy.reset();
     let mut counts = Counts::default();
     let mut trace_hasher = Sha256::new();

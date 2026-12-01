@@ -1,6 +1,11 @@
+use crate::generator::TraceGenerator;
+use crate::ledger::{Decision, Reason, ReferenceLedger};
 use crate::manifest;
-use crate::{Counts, Scenario};
+use crate::scenario::{Scenario, SpendRule};
+use crate::trace::{derive_signing_keys, sign_payment, Payment};
+use crate::Counts;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 const BASE_SCENARIOS: &[&str] = &[
@@ -158,8 +163,36 @@ fn scenario_path(name: &str) -> PathBuf {
         .join(format!("{name}.toml"))
 }
 
+fn deferred_scenario(epoch_length: u64) -> Scenario {
+    let mut scenario = Scenario::new(17, 0);
+    scenario.accounts = 3;
+    scenario.initial_balance = 10;
+    scenario.spend_rule = SpendRule::DeferredTwoEpochs;
+    scenario.epoch_length = Some(epoch_length);
+    scenario.validate().unwrap();
+    scenario
+}
+
+fn signed(scenario: &Scenario, id: u64, payer: u32, payee: u32, amount: u64, seq: u64) -> Payment {
+    let keys = derive_signing_keys(scenario);
+    sign_payment(id, payer, payee, amount, seq, &keys[payer as usize])
+}
+
+fn send(
+    ledger: &mut ReferenceLedger,
+    scenario: &Scenario,
+    id: u64,
+    payer: u32,
+    payee: u32,
+    amount: u64,
+    seq: u64,
+) -> Decision {
+    ledger.apply(&signed(scenario, id, payer, payee, amount, seq))
+}
+
 #[test]
 fn existing_scenarios_are_byte_identical() {
+    assert_eq!(BASE_SCENARIOS.len(), GOLDENS.len());
     for (name, golden) in BASE_SCENARIOS.iter().zip(GOLDENS) {
         assert_eq!(*name, golden.name);
         let scenario = Scenario::load(scenario_path(name)).unwrap();
@@ -169,7 +202,11 @@ fn existing_scenarios_are_byte_identical() {
             checkpoints.update(position.to_le_bytes());
             checkpoints.update(hash);
         }
-        assert_eq!(hex::encode(run.trace_checksum), golden.trace_checksum, "{name}");
+        assert_eq!(
+            hex::encode(run.trace_checksum),
+            golden.trace_checksum,
+            "{name}"
+        );
         assert_eq!(hex::encode(run.final_hash), golden.final_hash, "{name}");
         assert_eq!(
             hex::encode(checkpoints.finalize()),
@@ -184,4 +221,230 @@ fn existing_scenarios_are_byte_identical() {
             );
         }
     }
+}
+
+#[test]
+fn deferred_credit_not_spendable_in_epoch_e() {
+    let scenario = deferred_scenario(2);
+    let mut ledger = ReferenceLedger::new(&scenario);
+
+    assert_eq!(
+        send(&mut ledger, &scenario, 0, 0, 1, 10, 0),
+        Decision::Accepted
+    );
+    assert_eq!(ledger.spendable(1), 10);
+    assert_eq!(ledger.balances(), &[0, 20, 10]);
+    assert_eq!(
+        send(&mut ledger, &scenario, 1, 1, 2, 11, 0),
+        Decision::Rejected(Reason::InsufficientFunds)
+    );
+    assert_eq!(ledger.spendable(1), 10);
+    assert_eq!(ledger.balances(), &[0, 20, 10]);
+}
+
+#[test]
+fn deferred_credit_not_spendable_in_epoch_e_plus_1() {
+    let scenario = deferred_scenario(2);
+    let mut ledger = ReferenceLedger::new(&scenario);
+
+    let credit = signed(&scenario, 0, 0, 1, 10, 0);
+    assert_eq!(ledger.apply(&credit), Decision::Accepted);
+    assert_eq!(ledger.apply(&credit), Decision::Rejected(Reason::Duplicate));
+    assert_eq!(
+        send(&mut ledger, &scenario, 1, 1, 2, 11, 0),
+        Decision::Rejected(Reason::InsufficientFunds)
+    );
+    assert_eq!(ledger.spendable(1), 10);
+    assert_eq!(ledger.balances(), &[0, 20, 10]);
+}
+
+#[test]
+fn deferred_credit_spendable_in_epoch_e_plus_2() {
+    let scenario = deferred_scenario(2);
+    let mut ledger = ReferenceLedger::new(&scenario);
+
+    assert_eq!(
+        send(&mut ledger, &scenario, 0, 0, 1, 10, 0),
+        Decision::Accepted
+    );
+    for id in 1..=3 {
+        assert_eq!(
+            send(&mut ledger, &scenario, id, 1, 2, 11, 0),
+            Decision::Rejected(Reason::InsufficientFunds)
+        );
+    }
+    assert_eq!(ledger.spendable(1), 10);
+    assert_eq!(
+        send(&mut ledger, &scenario, 4, 1, 2, 15, 0),
+        Decision::Accepted
+    );
+    assert_eq!(ledger.spendable(1), 5);
+    assert_eq!(ledger.balances(), &[0, 5, 25]);
+}
+
+#[test]
+fn generator_follows_rule_no_out_of_order_cascade() {
+    let mut deferred = Scenario::new(31, 5_000);
+    deferred.accounts = 20;
+    deferred.initial_balance = 200;
+    deferred.spend_rule = SpendRule::DeferredTwoEpochs;
+    deferred.epoch_length = Some(50);
+    deferred.validate().unwrap();
+
+    let mut generator = TraceGenerator::new(&deferred);
+    let payments: Vec<_> = generator.by_ref().collect();
+    let intended = generator.intended_outcomes().to_vec();
+    let mut ledger = ReferenceLedger::new(&deferred);
+    let decisions: Vec<_> = payments
+        .iter()
+        .map(|payment| ledger.apply(payment))
+        .collect();
+    assert_eq!(decisions, intended);
+
+    let mut seen_ids = HashSet::new();
+    let mut next_seq = vec![0_u64; deferred.accounts as usize];
+    let mut injected_out_of_order = 0_u64;
+    for (payment, decision) in payments.iter().zip(&decisions) {
+        let payer = payment.payer as usize;
+        if !seen_ids.insert(payment.id) {
+            assert_eq!(*decision, Decision::Rejected(Reason::Duplicate));
+            continue;
+        }
+        if payment.seq != next_seq[payer] {
+            assert_eq!(*decision, Decision::Rejected(Reason::OutOfOrder));
+            injected_out_of_order += 1;
+            continue;
+        }
+        assert_ne!(*decision, Decision::Rejected(Reason::OutOfOrder));
+        if *decision == Decision::Accepted {
+            next_seq[payer] += 1;
+        }
+    }
+
+    let deferred_run = manifest::run(&deferred);
+    assert_eq!(deferred_run.counts.out_of_order, injected_out_of_order);
+    assert_eq!(
+        deferred_run
+            .manifest
+            .iter()
+            .map(|entry| entry.decision)
+            .collect::<Vec<_>>(),
+        intended
+    );
+    let deferred_total: u128 = ledger
+        .balances()
+        .iter()
+        .map(|balance| u128::from(*balance))
+        .sum();
+    assert_eq!(
+        deferred_total,
+        u128::from(deferred.initial_balance) * u128::from(deferred.accounts)
+    );
+
+    let mut immediate = deferred.clone();
+    immediate.spend_rule = SpendRule::Immediate;
+    immediate.epoch_length = None;
+    let immediate_run = manifest::run(&immediate);
+    assert!(
+        deferred_run.counts.insufficient_funds > immediate_run.counts.insufficient_funds,
+        "deferred={} immediate={}",
+        deferred_run.counts.insufficient_funds,
+        immediate_run.counts.insufficient_funds
+    );
+}
+
+#[test]
+fn epoch_from_position_boundary() {
+    let scenario = deferred_scenario(2);
+    assert_eq!(scenario.epoch_of(1), Some(0));
+    assert_eq!(scenario.epoch_of(2), Some(1));
+    assert_eq!(scenario.epoch_of(4), Some(2));
+
+    let immediate = Scenario::new(17, 0);
+    assert_eq!(immediate.epoch_of(0), None);
+
+    let mut ledger = ReferenceLedger::new(&scenario);
+    assert_eq!(
+        send(&mut ledger, &scenario, 0, 2, 0, 11, 0),
+        Decision::Rejected(Reason::InsufficientFunds)
+    );
+    assert_eq!(
+        send(&mut ledger, &scenario, 1, 0, 1, 10, 0),
+        Decision::Accepted
+    );
+    assert_eq!(
+        send(&mut ledger, &scenario, 2, 1, 2, 15, 0),
+        Decision::Rejected(Reason::InsufficientFunds)
+    );
+    assert_eq!(
+        send(&mut ledger, &scenario, 3, 1, 2, 15, 0),
+        Decision::Rejected(Reason::InsufficientFunds)
+    );
+    assert_eq!(
+        send(&mut ledger, &scenario, 4, 1, 2, 15, 0),
+        Decision::Accepted
+    );
+}
+
+#[test]
+fn empty_epoch_and_epoch_with_only_rejections() {
+    let scenario = deferred_scenario(2);
+    let mut ledger = ReferenceLedger::new(&scenario);
+
+    let credit = signed(&scenario, 0, 0, 1, 10, 0);
+    assert_eq!(ledger.apply(&credit), Decision::Accepted);
+    assert_eq!(ledger.apply(&credit), Decision::Rejected(Reason::Duplicate));
+    for id in 1..=2 {
+        assert_eq!(
+            send(&mut ledger, &scenario, id, 1, 2, 11, 0),
+            Decision::Rejected(Reason::InsufficientFunds)
+        );
+    }
+    assert_eq!(
+        send(&mut ledger, &scenario, 3, 1, 2, 15, 0),
+        Decision::Accepted
+    );
+
+    let empty_scenario = deferred_scenario(2);
+    let empty_run = manifest::run(&empty_scenario);
+    let initial_hash = ReferenceLedger::new(&empty_scenario).state_hash();
+    assert_eq!(empty_run.final_hash, initial_hash);
+    assert_eq!(empty_run.counts, Counts::default());
+}
+
+#[test]
+fn scenario_spend_rule_validation() {
+    let constructed = Scenario::new(1, 0);
+    assert_eq!(constructed.spend_rule, SpendRule::Immediate);
+    assert_eq!(constructed.epoch_length, None);
+
+    let default = Scenario::from_toml("seed = 1\npayments = 0\n").unwrap();
+    assert_eq!(default.spend_rule, SpendRule::Immediate);
+    assert_eq!(default.epoch_length, None);
+
+    let missing_epoch =
+        Scenario::from_toml("seed = 1\npayments = 1\nspend_rule = \"deferred_two_epochs\"\n")
+            .unwrap_err();
+    assert_eq!(
+        missing_epoch.to_string(),
+        "deferred_two_epochs requires epoch_length"
+    );
+
+    let zero_epoch = Scenario::from_toml(
+        "seed = 1\npayments = 1\nspend_rule = \"deferred_two_epochs\"\nepoch_length = 0\n",
+    )
+    .unwrap_err();
+    assert_eq!(zero_epoch.to_string(), "epoch_length must be positive");
+
+    let immediate_epoch =
+        Scenario::from_toml("seed = 1\npayments = 1\nepoch_length = 10\n").unwrap_err();
+    assert_eq!(
+        immediate_epoch.to_string(),
+        "epoch_length only applies to deferred_two_epochs"
+    );
+
+    assert!(Scenario::from_toml(
+        "seed = 1\npayments = 1\nspend_rule = \"unknown\"\nepoch_length = 10\n"
+    )
+    .is_err());
 }

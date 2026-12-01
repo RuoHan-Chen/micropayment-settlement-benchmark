@@ -154,7 +154,9 @@ impl SaturationConfig {
 
     pub fn load_scenario(&self, config_path: &Path) -> Result<Scenario, Box<dyn Error>> {
         let base = config_path.parent().unwrap_or(Path::new("."));
-        Ok(Scenario::load(base.join(&self.scenario))?)
+        let scenario = Scenario::load(base.join(&self.scenario))?;
+        scenario.require_immediate_spend_rule()?;
+        Ok(scenario)
     }
 }
 

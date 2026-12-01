@@ -1,0 +1,9 @@
+seed = 1
+accounts = 10000
+payments = 10000
+# epoch_length = 1000 is an inferred choice for the PR 2 report.
+spend_rule = "deferred_two_epochs"
+epoch_length = 1000
+
+[workload]
+kind = "uniform"

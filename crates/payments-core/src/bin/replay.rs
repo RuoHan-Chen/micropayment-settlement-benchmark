@@ -29,6 +29,7 @@ fn execute() -> Result<bool, Box<dyn Error>> {
     }
 
     let scenario = Scenario::load(path)?;
+    scenario.require_immediate_spend_rule()?;
     let reference = run(&scenario);
     let mut matched = true;
     let mut reports = Vec::new();

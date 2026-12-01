@@ -1,4 +1,5 @@
 use crate::scenario::Scenario;
+use crate::spend::{BalanceBook, TransferError};
 use crate::trace::{verifying_keys, Payment};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -22,12 +23,14 @@ pub enum Decision {
     Rejected(Reason),
 }
 
-/// Applies accepted credits immediately, so later payments in trace order can spend them.
+/// Applies payments in trace order with spendability determined by the scenario's rule.
 pub struct ReferenceLedger {
-    balances: Vec<u64>,
+    balances: BalanceBook,
     next_seq: Vec<u64>,
     seen_ids: HashSet<u64>,
     verifying_keys: Vec<VerifyingKey>,
+    scenario: Scenario,
+    position: u64,
 }
 
 impl ReferenceLedger {
@@ -36,21 +39,35 @@ impl ReferenceLedger {
             .validate()
             .expect("scenario must be valid before creating a ledger");
         Self {
-            balances: vec![scenario.initial_balance; scenario.accounts as usize],
+            balances: BalanceBook::new(
+                scenario.accounts,
+                scenario.initial_balance,
+                scenario.spend_rule,
+            ),
             next_seq: vec![0; scenario.accounts as usize],
             seen_ids: HashSet::new(),
             verifying_keys: verifying_keys(scenario),
+            scenario: scenario.clone(),
+            position: 0,
         }
     }
 
     pub fn apply(&mut self, payment: &Payment) -> Decision {
+        let position = self.position;
+        self.position = self
+            .position
+            .checked_add(1)
+            .expect("ledger position overflowed u64");
+        let epoch = self.scenario.epoch_of(position);
+        self.balances.advance_to_epoch(epoch);
+
         if !self.seen_ids.insert(payment.id) {
             return Decision::Rejected(Reason::Duplicate);
         }
 
         let payer = payment.payer as usize;
         let payee = payment.payee as usize;
-        if payer >= self.balances.len() || payee >= self.balances.len() {
+        if payer >= self.balances.balances().len() || payee >= self.balances.balances().len() {
             return Decision::Rejected(Reason::Malformed);
         }
         let signature = Signature::from_bytes(&payment.signature);
@@ -66,32 +83,35 @@ impl ReferenceLedger {
         if payment.seq != self.next_seq[payer] {
             return Decision::Rejected(Reason::OutOfOrder);
         }
-        let payer_balance = self.balances[payer];
-        let Some(payer_balance_after) = payer_balance.checked_sub(payment.amount) else {
-            return Decision::Rejected(Reason::InsufficientFunds);
-        };
-        let Some(payee_balance) = self.balances[payee].checked_add(payment.amount) else {
-            return Decision::Rejected(Reason::Malformed);
+        let transfer = match self.balances.prepare_transfer(payer, payee, payment.amount) {
+            Ok(transfer) => transfer,
+            Err(TransferError::InsufficientFunds) => {
+                return Decision::Rejected(Reason::InsufficientFunds)
+            }
+            Err(TransferError::PayeeOverflow) => return Decision::Rejected(Reason::Malformed),
         };
         let Some(next_seq) = self.next_seq[payer].checked_add(1) else {
             return Decision::Rejected(Reason::Malformed);
         };
 
-        self.balances[payer] = payer_balance_after;
-        self.balances[payee] = payee_balance;
+        self.balances.commit_transfer(transfer, epoch);
         self.next_seq[payer] = next_seq;
         Decision::Accepted
     }
 
     pub fn state_hash(&self) -> [u8; 32] {
         let mut hasher = Sha256::new();
-        for balance in &self.balances {
+        for balance in self.balances.balances() {
             hasher.update(balance.to_le_bytes());
         }
         hasher.finalize().into()
     }
 
     pub fn balances(&self) -> &[u64] {
-        &self.balances
+        self.balances.balances()
+    }
+
+    pub fn spendable(&self, account: usize) -> u64 {
+        self.balances.spendable(account)
     }
 }

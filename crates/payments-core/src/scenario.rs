@@ -31,6 +31,14 @@ pub enum Workload {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpendRule {
+    #[default]
+    Immediate,
+    DeferredTwoEpochs,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scenario {
@@ -51,6 +59,10 @@ pub struct Scenario {
     pub rejection_ppm: u32,
     #[serde(default = "default_checkpoint_interval")]
     pub checkpoint_interval: u64,
+    #[serde(default)]
+    pub spend_rule: SpendRule,
+    #[serde(default)]
+    pub epoch_length: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +88,8 @@ impl Scenario {
             workload: Workload::Uniform,
             rejection_ppm: DEFAULT_REJECTION_PPM,
             checkpoint_interval: DEFAULT_CHECKPOINT_INTERVAL,
+            spend_rule: SpendRule::Immediate,
+            epoch_length: None,
         }
     }
 
@@ -119,6 +133,22 @@ impl Scenario {
                 "checkpoint_interval must be positive".to_string(),
             ));
         }
+        match (self.spend_rule, self.epoch_length) {
+            (SpendRule::Immediate, Some(_)) => {
+                return Err(ScenarioError(
+                    "epoch_length only applies to deferred_two_epochs".to_string(),
+                ));
+            }
+            (SpendRule::DeferredTwoEpochs, None) => {
+                return Err(ScenarioError(
+                    "deferred_two_epochs requires epoch_length".to_string(),
+                ));
+            }
+            (SpendRule::DeferredTwoEpochs, Some(0)) => {
+                return Err(ScenarioError("epoch_length must be positive".to_string()));
+            }
+            _ => {}
+        }
         if self.rejection_ppm > MAX_REJECTION_PPM {
             return Err(ScenarioError(format!(
                 "rejection_ppm must be at most {MAX_REJECTION_PPM}"
@@ -158,6 +188,23 @@ impl Scenario {
             }
         }
         Ok(())
+    }
+
+    pub fn epoch_of(&self, position: u64) -> Option<u64> {
+        match self.spend_rule {
+            SpendRule::Immediate => None,
+            SpendRule::DeferredTwoEpochs => self.epoch_length.map(|length| position / length),
+        }
+    }
+
+    pub fn require_immediate_spend_rule(&self) -> Result<(), ScenarioError> {
+        if self.spend_rule == SpendRule::Immediate {
+            Ok(())
+        } else {
+            Err(ScenarioError(
+                "spend_rule deferred_two_epochs is supported only by the reference ledger and generator until the operator engine".to_string(),
+            ))
+        }
     }
 }
 
