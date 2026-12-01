@@ -10,7 +10,17 @@
 
 ## Active Increment
 
-**Operator Phase 3, PR 7: experiments**
+**Operator Phase 3, PR 8: write-up**
+
+Status: Complete, pending owner review (stacked on PR 7, #29). Phase 3 complete; stop for the owner's Phase 3 review before Phase 4.
+
+Scope: new `docs/operator-report.md`, the class-facing summary of PR 7: findings E1–E4 and E8–E10 with figures, a predictions scorecard, trade-offs, caveats, and status-report material following the design's mapping table. Every number is copied from `results/linux-smoke/operator/analysis/summary.json` or the PR 7 results notes. Existing reports (`docs/report.md`, `docs/class-report.md`, `docs/protocol-comparison.md`, `docs/review.md`) are untouched. No code, record or figure changed.
+
+Verification: every figure link in the report resolves to a file under `results/linux-smoke/operator/analysis/`; `git diff --check` passed.
+
+Recommended next increment: owner review of Phase 3 (PRs #29 and this one); then Phase 4, PR 9 (hot-payer workload and E5).
+
+### Operator Phase 3, PR 7: experiments
 
 Status: Complete, pending owner review. Stop at the gate; PR 8 (write-up) is pre-authorized by the owner ("do 7&8").
 
@@ -512,4 +522,4 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
 
 ## Recommended Next Increment
 
-Operator Phase 3, PR 8: write-up (`docs/operator-report.md`), then the Phase 3 review stop.
+Owner review of Phase 3; then Operator Phase 4, PR 9: hot-payer workload and E5.
