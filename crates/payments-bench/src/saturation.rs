@@ -703,7 +703,7 @@ impl Search<'_> {
         }
         let mut rates = self.config.fixed_rates.clone();
         rates.sort_by(f64::total_cmp);
-        Some(self.confirm_with_order(strategies, &rates, records, samples, on_record, false))
+        Some(self.confirm_with_order(strategies, &rates, records, samples, on_record, true))
     }
 }
 
@@ -907,10 +907,11 @@ mod tests {
         assert!(records
             .iter()
             .all(|record| record.phase == PhaseKind::Confirmed));
-        let recorded_rates = records
+        let mut recorded_rates = records
             .iter()
             .map(|record| record.offered_rate)
             .collect::<Vec<_>>();
+        recorded_rates.sort_by(f64::total_cmp);
         assert_eq!(recorded_rates, [10.0, 20.0]);
     }
 
