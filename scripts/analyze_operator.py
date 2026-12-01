@@ -295,7 +295,7 @@ def e4r(root, output, summary):
             for r in rows:
                 m = e4r_run_metrics(r)
                 passed = amendment_pass(r)
-                cls = None if r.get("pass_p99") and r.get("valid") else e4r_class(m)
+                cls = None if r.get("pass_p99") or not r.get("valid") else e4r_class(m)
                 if cls is not None:
                     failing.append((lanes, rate, cls))
                 runs.append({"repetition": r["repetition"], "order_index": r["order_index"], "pass": passed,
@@ -303,7 +303,7 @@ def e4r(root, output, summary):
                              "p99_class": cls, **m})
             passes = sum(run["pass"] for run in runs)
             points[rate] = {"runs": len(runs), "passes": passes, "sustainable": passes >= 4,
-                            "median_p99_ms": median(p99_or_inf(r) for r in rows), "detail": runs}
+                            "median_p99_ms": median(p99_or_inf(r) for r in rows if r.get("valid")), "detail": runs}
         sustainable = [rate for rate, point in points.items() if point["sustainable"]]
         result[f"L{lanes}"] = {"points": points, "highest_sustainable_rate": max(sustainable, default=None)}
         plotted[f"L={lanes}"] = {rate: point["median_p99_ms"] for rate, point in points.items()}
