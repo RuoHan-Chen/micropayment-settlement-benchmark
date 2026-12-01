@@ -12,8 +12,7 @@
 
 **Operator Phase 1, PR 2: deterministic spend rule**
 
-Status: Complete, pending owner review; this handoff pushes the branch only,
-and PR creation remains with the owner.
+Status: Complete, pending owner review (PR open, stacked on PR #22).
 
 Scope: implement the scenario-shared `Immediate` and
 `DeferredTwoEpochs` spend rules for the reference ledger and generator, while
