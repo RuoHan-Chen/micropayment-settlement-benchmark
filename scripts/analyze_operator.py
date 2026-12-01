@@ -4,7 +4,7 @@
 usage: analyze_operator.py <operator-results-directory> <output-directory>
 
 Definitions follow docs/evidence/operator/pr7-predictions.md, committed before the runs.
-Only valid records count. Medians are over measured repetitions; ratio intervals are paired
+Only valid records count. An undefined (censored) p99 counts as infinitely slow. Medians are over measured repetitions; ratio intervals are paired
 bootstrap intervals (pairs by repetition index, 10,000 resamples, seed 7).
 Machine: shared Linux cloud-agent VM, 8 logical CPUs. Closed-loop rates are finite-trace
 completion rates, never sustainable throughput.
@@ -45,6 +45,12 @@ def load(path):
 
 def by_rep(records, value):
     return {record["repetition"]: value(record) for record in records}
+
+
+def p99_or_inf(record):
+    """Censored p99: None means more than 1% of payments never finished, slower than any value."""
+    value = record.get("latency_p99_ms")
+    return float("inf") if value is None else value
 
 
 def median(values):
@@ -157,12 +163,12 @@ def e3(root, output, summary):
     engine = valid(load(root / "e3-engine" / "records.jsonl"))
     rates = sorted({p["offered_rate"] for p in inline} | {r["offered_rate"] for r in engine})
     series = {"old adapter, inline close + check": {
-        rate: median(p["latency_p99_ms"] for p in inline if p["offered_rate"] == rate and p["latency_p99_ms"] is not None)
+        rate: median(p99_or_inf(p) for p in inline if p["offered_rate"] == rate)
         for rate in rates}}
     for mode in sorted({r["validator_mode"] for r in engine}):
         series[f"engine L=1, validator {mode}"] = {
-            rate: median(r["latency_p99_ms"] for r in engine
-                         if r["validator_mode"] == mode and r["offered_rate"] == rate and r["latency_p99_ms"] is not None)
+            rate: median(p99_or_inf(r) for r in engine
+                         if r["validator_mode"] == mode and r["offered_rate"] == rate)
             for rate in rates}
     old = series["old adapter, inline close + check"]
     verdict = {}
@@ -176,7 +182,7 @@ def e3(root, output, summary):
                      "inline_runs": len(inline), "engine_runs": len(engine)}
     figure, axis = plt.subplots(figsize=(6, 4))
     for name, values in series.items():
-        xs = [r for r in rates if values.get(r) is not None]
+        xs = [r for r in rates if values.get(r) is not None and values[r] != float("inf")]
         axis.plot(xs, [values[r] for r in xs], "o-", label=name)
     axis.axhline(10.0, color="red", linewidth=0.8, label="10 ms limit")
     axis.set_yscale("log")
@@ -207,11 +213,12 @@ def e4(root, output, summary):
             rows = [r for r in records if r["offered_rate"] == rate]
             passes = sum(amendment_pass(r) for r in rows)
             points[rate] = {"runs": len(rows), "passes": passes, "sustainable": passes >= 4,
-                            "median_p99_ms": median(r["latency_p99_ms"] for r in rows if r["latency_p99_ms"] is not None)}
+                            "median_p99_ms": median(p99_or_inf(r) for r in rows)}
         sustainable = [rate for rate in rates if points[rate]["sustainable"]]
         result[f"L{lanes}"] = {"points": points, "highest_sustainable_rate": max(sustainable) if sustainable else None,
                                "confirmed": bool(sustainable)}
-        axis.plot(rates, [points[r]["median_p99_ms"] for r in rates], "o-", label=f"L={lanes}")
+        finite = [r for r in rates if points[r]["median_p99_ms"] not in (None, float("inf"))]
+        axis.plot(finite, [points[r]["median_p99_ms"] for r in finite], "o-", label=f"L={lanes}")
     axis.axhline(10.0, color="red", linewidth=0.8, label="10 ms limit")
     axis.set_yscale("log")
     axis.set_xlabel("offered payments/s")

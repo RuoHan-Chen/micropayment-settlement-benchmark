@@ -90,6 +90,16 @@ cargo run --release -p payments-bench --bin saturation -- bench/m1b-saturation.t
 python3 scripts/analyze_saturation.py results/<machine>/m1b-saturation results/<machine>/m1b-saturation/analysis
 ```
 
+Operator PR 7 experiments (E1-E4, E8-E10; long runs, Linux VM only) and their one-command analysis:
+
+```sh
+cargo run --release -p payments-bench --bin engine -- bench/e2-scaling-uniform.toml results/linux-smoke/operator/e2-scaling-uniform
+scripts/profile_engine.sh bench/e9-profile-L4.toml results/linux-smoke/operator/e9-profile-L4
+python3 scripts/analyze_operator.py results/linux-smoke/operator results/linux-smoke/operator/analysis
+```
+
+The full list of PR 7 commands is in `PROGRESS.md`.
+
 Run `m1-1m` only after `m1-core` completes with every record valid. Commit code before running so records carry a clean commit.
 
 `smoke` checks the reference ledger; `replay` checks every strategy against it. Both exit nonzero on a correctness failure.
