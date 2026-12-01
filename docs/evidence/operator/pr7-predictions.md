@@ -39,3 +39,7 @@ Self-time samples from `perf report --no-children --sort symbol`, restricted to 
 - Everything else is reported by top symbols.
 
 E9 is confirmed if, at L=4, signature work has the largest share among the classes and every individual shared symbol is ≤ 5% of samples.
+
+## Method change before any run
+
+The engine harness caps `limits.max_run_seconds` at 60 s, a safety bound from PR 6 that is kept. A 1M-payment closed run at one lane (approval plus the deferred validation inside shutdown) would not reliably fit. So E1, E2, E8, E9 and E10 use 400,000-payment traces with the same seed, accounts and workload as `m1-uniform-1m` and `m1-repeated-pairs-1m` (`scenarios/e-*-400k*.toml`), with 60 s limits. Every prediction and criterion above is unchanged; only the trace length differs from the "1M" written in the table.
