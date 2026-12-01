@@ -41,6 +41,8 @@ pinning, timing, and benchmark runs remain out of scope. Files:
   total to compare with accepted outbox credits.
 - `EngineReport.valid` is false when any close is invalid, settlement credit
   accounting mismatches, or `faults > 0`.
+- On shutdown, terminal handoffs with activity produce a final close through
+  the same close-store and validator path; idle terminal reports add no close.
 - PR 4 lane-count parity and Immediate adapter parity remain the regression
   gates; `Scenario::validate` and earlier reports are unchanged.
 
@@ -48,11 +50,11 @@ Verification on the shared Linux cloud VM (Intel Xeon, 8 logical CPUs,
 31.3 GiB RAM), `rustc 1.95.0 (59807616e 2026-04-14)`:
 
 ```sh
-cargo test -p payments-engine  # 17 passed
+cargo test -p payments-engine  # 18 passed after shutdown follow-up
 cargo test -p payments-commonware  # 7 unit + 3 integration passed; PR 3 golden guard unchanged
 cargo fmt --all --check  # passed
 cargo clippy --workspace --all-targets -- -D warnings  # passed
-cargo test --workspace  # 81 passed, 0 failed; saturation test passed
+cargo test --workspace  # 81 passed, 0 failed before shutdown follow-up; saturation passed
 cargo run --release -p payments-core --bin smoke -- scenarios/smoke.toml  # passed; all invariants true
 cargo run --release -p payments-core --bin smoke -- scenarios/m0-uniform-10k.toml  # passed; all invariants true
 cargo run --release -p payments-core --bin replay -- scenarios/m0-uniform-10k.toml --batch-size 100  # all 3 strategies matched
@@ -61,6 +63,12 @@ cargo run --release -p payments-bench --bin finite -- bench/smoke.toml /home/ubu
 cargo run --release -p payments-bench --bin finite -- bench/m3-smoke.toml /home/ubuntu/pr5-m3-smoke  # 8 records, all valid
 git diff --check  # passed
 ```
+
+The PR 5 shutdown follow-up added a terminal close when accepted sender
+handoffs remain after the last explicit epoch marker. Its close bytes match
+the same trace run with `end_epoch(0)`; an idle terminal report creates no
+close. Follow-up checks: `cargo fmt --all --check`, `cargo clippy -p
+payments-engine --all-targets -- -D warnings`, and `git diff --check` passed.
 
 The finite smoke output was directed to persistent, PR-specific directories:
 the prescribed `/tmp/payments-smoke` directory already existed, so it was not

@@ -843,13 +843,15 @@ where
     let mut epochs = BTreeMap::<u64, EpochSettlement<A::Handoff>>::new();
     let mut closed_lanes = vec![false; lanes];
     let mut closed_count = 0;
+    let mut terminal_epoch = None;
+    let mut terminal_handoffs = Vec::new();
 
     while closed_count < lanes {
         match receiver.recv().map_err(|_| EngineError::SettlementClosed)? {
             SettlementMessage::Report {
                 lane,
                 epoch,
-                report,
+                mut report,
                 terminal,
             } => {
                 if lane >= lanes || (terminal && closed_lanes[lane]) {
@@ -871,6 +873,11 @@ where
                         .ok_or(EngineError::BalanceInvariant)?;
                 }
                 if terminal {
+                    if terminal_epoch.is_some_and(|terminal_epoch| terminal_epoch != epoch) {
+                        return Err(EngineError::InvalidSettlement);
+                    }
+                    terminal_epoch = Some(epoch);
+                    terminal_handoffs.append(&mut report.handoffs);
                     closed_lanes[lane] = true;
                     closed_count += 1;
                 } else {
@@ -907,20 +914,15 @@ where
             if handoffs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
                 metrics.credits_valid.store(false, Ordering::Relaxed);
             }
-            let close = settler.settle(epoch, handoffs);
-            metrics.closes.fetch_add(1, Ordering::Relaxed);
-            close_store
-                .lock()
-                .map_err(|_| EngineError::InvalidSettlement)?
-                .insert(epoch, close.clone());
-
-            if matches!(validator_mode, ValidatorMode::Concurrent { .. }) {
-                metrics.queue_validation();
-                match validator_sender.as_ref() {
-                    Some(sender) if sender.send(ValidatorMessage::Validate(close)).is_ok() => {}
-                    _ => metrics.record_validation(false),
-                }
-            }
+            settle_and_record_close(
+                epoch,
+                handoffs,
+                &mut settler,
+                validator_sender.as_ref(),
+                validator_mode,
+                close_store.as_ref(),
+                metrics.as_ref(),
+            )?;
 
             if spend_rule == SpendRule::DeferredTwoEpochs {
                 let mut grouped = (0..lanes)
@@ -964,7 +966,56 @@ where
         }
     }
 
+    if !terminal_handoffs.is_empty() {
+        let epoch = terminal_epoch.ok_or(EngineError::InvalidSettlement)?;
+        terminal_handoffs.sort_by_key(|(account, _)| *account);
+        if terminal_handoffs
+            .windows(2)
+            .any(|pair| pair[0].0 == pair[1].0)
+        {
+            metrics.credits_valid.store(false, Ordering::Relaxed);
+        }
+        settle_and_record_close(
+            epoch,
+            terminal_handoffs,
+            &mut settler,
+            validator_sender.as_ref(),
+            validator_mode,
+            close_store.as_ref(),
+            metrics.as_ref(),
+        )?;
+    }
+
     Ok(SettlementSummary { incoming })
+}
+
+fn settle_and_record_close<H, S>(
+    epoch: u64,
+    handoffs: Vec<(u32, H)>,
+    settler: &mut S,
+    validator_sender: Option<&mpsc::Sender<ValidatorMessage<S::Close>>>,
+    validator_mode: ValidatorMode,
+    close_store: &Mutex<BTreeMap<u64, S::Close>>,
+    metrics: &EngineMetrics,
+) -> Result<(), EngineError>
+where
+    S: Settler<H>,
+{
+    let close = settler.settle(epoch, handoffs);
+    metrics.closes.fetch_add(1, Ordering::Relaxed);
+    close_store
+        .lock()
+        .map_err(|_| EngineError::InvalidSettlement)?
+        .insert(epoch, close.clone());
+
+    if matches!(validator_mode, ValidatorMode::Concurrent { .. }) {
+        metrics.queue_validation();
+        match validator_sender {
+            Some(sender) if sender.send(ValidatorMessage::Validate(close)).is_ok() => {}
+            _ => metrics.record_validation(false),
+        }
+    }
+    Ok(())
 }
 
 fn credit_report_matches<A: Authorizer>(

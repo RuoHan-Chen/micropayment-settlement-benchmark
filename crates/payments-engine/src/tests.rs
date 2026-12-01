@@ -919,3 +919,69 @@ fn invalid_close_marks_run_invalid() {
     assert_eq!(report.closes_valid, 0);
     assert!(!report.valid);
 }
+
+struct CapturingSettler {
+    inner: BajillionSettler,
+    closes: mpsc::Sender<Vec<u8>>,
+}
+
+impl Settler<Row<PublicKey, u64>> for CapturingSettler {
+    type Close = BajillionClose;
+
+    fn settle(&mut self, epoch: u64, handoffs: Vec<(u32, Row<PublicKey, u64>)>) -> Self::Close {
+        let close = self.inner.settle(epoch, handoffs);
+        self.closes
+            .send(close.signed_close.encode().to_vec())
+            .unwrap();
+        close
+    }
+}
+
+fn run_open_epoch(explicit_end_epoch: bool, payment_count: usize) -> (EngineReport, Vec<Vec<u8>>) {
+    let scenario = scenario(Workload::Uniform, 4);
+    let (payments, decisions, _, _) = reference(&scenario);
+    assert!(decisions[..payment_count].contains(&Decision::Accepted) || payment_count == 0);
+    let requests = requests_for_trace(&scenario, &payments, &decisions, None);
+    let (sinks, _) = sinks(1);
+    let (close_sender, close_receiver) = mpsc::channel();
+    let engine = Engine::new(
+        EngineConfig {
+            lanes: 1,
+            queue_capacity: 16,
+            scenario,
+            on_thread_start: None,
+            validator: ValidatorMode::Deferred,
+        },
+        BajillionAuthorizer::new(),
+        sinks,
+        CapturingSettler {
+            inner: BajillionSettler::new(),
+            closes: close_sender,
+        },
+        BajillionValidator::new(),
+    )
+    .unwrap();
+    for (payment, request) in payments.iter().zip(requests).take(payment_count) {
+        engine.submit(payment.clone(), request).unwrap();
+    }
+    if explicit_end_epoch {
+        engine.end_epoch(0).unwrap();
+    }
+    let report = engine.shutdown().unwrap();
+    (report, close_receiver.into_iter().collect())
+}
+
+#[test]
+fn shutdown_without_final_end_epoch_closes_open_epoch() {
+    let (explicit_report, explicit_closes) = run_open_epoch(true, 4);
+    let (shutdown_report, shutdown_closes) = run_open_epoch(false, 4);
+    assert_eq!(explicit_report.closes, 1);
+    assert_eq!(shutdown_report.closes, 1);
+    assert_eq!(shutdown_report.closes_valid, 1);
+    assert!(shutdown_report.valid);
+    assert_eq!(shutdown_closes, explicit_closes);
+
+    let (idle_report, idle_closes) = run_open_epoch(false, 0);
+    assert_eq!(idle_report.closes, 0);
+    assert!(idle_closes.is_empty());
+}
