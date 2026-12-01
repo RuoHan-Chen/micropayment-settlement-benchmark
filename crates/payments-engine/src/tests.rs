@@ -1,7 +1,9 @@
 use super::*;
-use commonware_clearing::bajillion::Namespace;
+use commonware_clearing::bajillion::{Limits, Namespace, Row};
+use commonware_codec::{Decode, Encode};
+use commonware_cryptography::ed25519::PublicKey;
 use payments_client::{Client, SignedRequest, NAMESPACE_BYTES};
-use payments_commonware::BajillionPartial;
+use payments_commonware::{approval::SignedClose, BajillionPartial};
 use payments_core::{
     ledger::{Reason, ReferenceLedger},
     manifest,
@@ -12,7 +14,9 @@ use payments_core::{
 use std::{
     collections::BTreeMap,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{mpsc, Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
 };
 
 type SharedRecords = Arc<Mutex<Vec<(u64, Decision)>>>;
@@ -119,13 +123,51 @@ fn expected_groups(
     grouped
 }
 
+fn wait_for_close<S, V>(engine: &Engine<BajillionAuthorizer, S, V>, epoch: u64) -> BajillionClose
+where
+    S: Settler<Row<PublicKey, u64>, Close = BajillionClose>,
+    V: CloseValidator<BajillionClose>,
+{
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(close) = engine.take_close(epoch) {
+            return close;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "close for epoch {epoch} not settled"
+        );
+        thread::yield_now();
+    }
+}
+
 fn run_deferred(
     scenario: &Scenario,
     lanes: usize,
     payments: &[payments_core::Payment],
     decisions: &[Decision],
     expected_balances: &[u64],
-) -> (EngineReport, Vec<(u64, Decision)>) {
+) -> (EngineReport, Vec<(u64, Decision)>, Vec<Vec<u8>>) {
+    run_deferred_mode(
+        scenario,
+        lanes,
+        payments,
+        decisions,
+        expected_balances,
+        ValidatorMode::Deferred,
+        Duration::ZERO,
+    )
+}
+
+fn run_deferred_mode(
+    scenario: &Scenario,
+    lanes: usize,
+    payments: &[payments_core::Payment],
+    decisions: &[Decision],
+    expected_balances: &[u64],
+    validator_mode: ValidatorMode,
+    pause_after_marker: Duration,
+) -> (EngineReport, Vec<(u64, Decision)>, Vec<Vec<u8>>) {
     let requests = requests_for_trace(scenario, payments, decisions, None);
     let (sinks, records) = sinks(lanes);
     let engine = Engine::new(
@@ -134,27 +176,96 @@ fn run_deferred(
             queue_capacity: 32,
             scenario: scenario.clone(),
             on_thread_start: None,
+            validator: validator_mode,
         },
         BajillionAuthorizer::new(),
         sinks,
+        BajillionSettler::new(),
+        BajillionValidator::new(),
     )
     .unwrap();
     let epoch_length = scenario.epoch_length.unwrap();
     let mut epoch = 0;
+    let mut closes = Vec::new();
     for (position, (payment, request)) in payments.iter().zip(requests).enumerate() {
         engine.submit(payment.clone(), request).unwrap();
         if (position as u64 + 1).is_multiple_of(epoch_length) {
             engine.end_epoch(epoch).unwrap();
+            if !pause_after_marker.is_zero() {
+                thread::sleep(pause_after_marker);
+            }
+            closes.push(
+                wait_for_close(&engine, epoch)
+                    .signed_close
+                    .encode()
+                    .to_vec(),
+            );
             epoch += 1;
         }
     }
     if !(payments.len() as u64).is_multiple_of(epoch_length) {
         engine.end_epoch(epoch).unwrap();
+        if !pause_after_marker.is_zero() {
+            thread::sleep(pause_after_marker);
+        }
+        closes.push(
+            wait_for_close(&engine, epoch)
+                .signed_close
+                .encode()
+                .to_vec(),
+        );
     }
     let report = engine.shutdown().unwrap();
     assert_eq!(report.balances, expected_balances);
+    assert_eq!(report.closes, closes.len() as u64);
+    assert_eq!(report.closes_valid, report.closes);
+    assert_eq!(report.closes_invalid, 0);
+    assert!(report.valid);
     let records = records.lock().unwrap().clone();
-    (report, records)
+    (report, records, closes)
+}
+
+fn credit_boundary_fixture() -> (
+    Scenario,
+    Vec<payments_core::Payment>,
+    Vec<Decision>,
+    Vec<u64>,
+) {
+    for seed in 0..1_024 {
+        let mut scenario = Scenario::new(seed, 3);
+        scenario.accounts = 2;
+        scenario.initial_balance = 10;
+        scenario.amount_min = 1;
+        scenario.amount_max = 20;
+        scenario.rejection_ppm = 0;
+        scenario.spend_rule = SpendRule::DeferredTwoEpochs;
+        scenario.epoch_length = Some(1);
+        let (payments, decisions, balances, _) = reference(&scenario);
+        let first = &payments[0];
+        let delayed_sender = first.payee;
+        if decisions[0] == Decision::Accepted
+            && payments[1].payer == delayed_sender
+            && decisions[1] == Decision::Rejected(Reason::InsufficientFunds)
+            && payments[2].payer == delayed_sender
+            && payments[2].amount > scenario.initial_balance
+            && payments[2].amount <= scenario.initial_balance + first.amount
+            && decisions[2] == Decision::Accepted
+        {
+            return (scenario, payments, decisions, balances);
+        }
+    }
+    panic!("no deterministic trace demonstrated the two-epoch credit boundary");
+}
+
+fn wait_for_records(records: &SharedRecords, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while records.lock().unwrap().len() < count {
+        assert!(
+            Instant::now() < deadline,
+            "lane did not record {count} outcomes"
+        );
+        thread::yield_now();
+    }
 }
 
 #[test]
@@ -196,8 +307,9 @@ fn lane_count_parity() {
             assert!(counts.insufficient_funds > immediate_counts.insufficient_funds);
         }
         let mut previous_counts = None;
+        let mut previous_closes = None;
         for lanes in [1, 2, 4, 6, 8] {
-            let (report, records) =
+            let (report, records, closes) =
                 run_deferred(&scenario, lanes, &payments, &decisions, &balances);
             assert_eq!(
                 decision_groups(&records),
@@ -210,12 +322,29 @@ fn lane_count_parity() {
                 assert_eq!(lane_counts, previous);
             }
             previous_counts = Some(lane_counts);
+            if let Some(previous) = &previous_closes {
+                assert_eq!(&closes, previous);
+            }
+            previous_closes = Some(closes);
             println!(
                 "parity workload={name} lanes={lanes} accepted={} rejected={} matched=true",
                 counts.accepted,
                 counts.rejected()
             );
         }
+    }
+}
+
+#[test]
+fn epoch_handoff_all_lanes_gathered_close_matches() {
+    let (scenario, payments, decisions, balances) = credit_boundary_fixture();
+    let mut expected_closes = None;
+    for lanes in [1, 2, 4, 6, 8] {
+        let (_, _, closes) = run_deferred(&scenario, lanes, &payments, &decisions, &balances);
+        if let Some(expected) = &expected_closes {
+            assert_eq!(&closes, expected);
+        }
+        expected_closes = Some(closes);
     }
 }
 
@@ -230,7 +359,7 @@ fn duplicate_id_inside_a_lane() {
         .map(|payment| ledger.apply(payment))
         .collect();
     assert_eq!(decisions[1], Decision::Rejected(Reason::Duplicate));
-    let (report, records) = run_deferred(&scenario, 4, &payments, &decisions, ledger.balances());
+    let (report, records, _) = run_deferred(&scenario, 4, &payments, &decisions, ledger.balances());
     assert_eq!(report.faults, 0);
     assert_eq!(
         decision_groups(&records),
@@ -242,7 +371,7 @@ fn duplicate_id_inside_a_lane() {
 fn per_sender_order_preserved() {
     let scenario = scenario(Workload::Uniform, 1_000);
     let (payments, decisions, balances, _) = reference(&scenario);
-    let (report, records) = run_deferred(&scenario, 4, &payments, &decisions, &balances);
+    let (report, records, _) = run_deferred(&scenario, 4, &payments, &decisions, &balances);
     assert_eq!(report.faults, 0);
     let payer_by_id: BTreeMap<_, _> = payments
         .iter()
@@ -282,25 +411,44 @@ fn one_lane_immediate_equals_old_adapter() {
                 queue_capacity: 32,
                 scenario: scenario.clone(),
                 on_thread_start: None,
+                validator: ValidatorMode::Deferred,
             },
             BajillionAuthorizer::new(),
             outcome_sinks,
+            BajillionSettler::new(),
+            BajillionValidator::new(),
         )
         .unwrap();
         let mut epoch = 0;
+        let mut adapter_closes = Vec::new();
+        let mut engine_closes = Vec::new();
         for ((payment, request), expected) in payments.iter().zip(requests).zip(&decisions) {
             engine.submit(payment.clone(), request).unwrap();
             assert_eq!(adapter.submit(payment), *expected);
             if adapter.pending() >= 100 {
                 let close = adapter.close().unwrap();
+                adapter_closes.push(adapter.held_close_bytes().unwrap());
                 adapter.apply(&close).unwrap();
                 engine.end_epoch(epoch).unwrap();
+                engine_closes.push(
+                    wait_for_close(&engine, epoch)
+                        .signed_close
+                        .encode()
+                        .to_vec(),
+                );
                 epoch += 1;
             }
         }
         if let Some(close) = adapter.close() {
+            adapter_closes.push(adapter.held_close_bytes().unwrap());
             adapter.apply(&close).unwrap();
             engine.end_epoch(epoch).unwrap();
+            engine_closes.push(
+                wait_for_close(&engine, epoch)
+                    .signed_close
+                    .encode()
+                    .to_vec(),
+            );
         }
         let report = engine.shutdown().unwrap();
         assert_eq!(
@@ -317,6 +465,8 @@ fn one_lane_immediate_equals_old_adapter() {
         assert_eq!(report.acknowledged, counters.states_acknowledged);
         assert_eq!(report.faults, counters.faults);
         assert_eq!(report.balances, adapter.settled_balances());
+        assert_eq!(engine_closes, adapter_closes);
+        assert!(report.valid);
     }
 }
 
@@ -330,9 +480,12 @@ fn immediate_with_many_lanes_is_rejected() {
             queue_capacity: 1,
             scenario,
             on_thread_start: None,
+            validator: ValidatorMode::Deferred,
         },
         BajillionAuthorizer::new(),
         sinks,
+        BajillionSettler::new(),
+        BajillionValidator::new(),
     );
     assert_eq!(result.err(), Some(EngineError::ImmediateWithMultipleLanes));
 }
@@ -349,9 +502,12 @@ fn out_of_range_account_is_rejected_without_panic() {
             queue_capacity: 1,
             scenario: scenario.clone(),
             on_thread_start: None,
+            validator: ValidatorMode::Deferred,
         },
         BajillionAuthorizer::new(),
         outcome_sinks,
+        BajillionSettler::new(),
+        BajillionValidator::new(),
     )
     .unwrap();
     engine.submit(payment.clone(), None).unwrap();
@@ -377,9 +533,12 @@ fn missing_request_matches_bajillion_adapter_fault_accounting() {
             queue_capacity: 1,
             scenario: scenario.clone(),
             on_thread_start: None,
+            validator: ValidatorMode::Deferred,
         },
         BajillionAuthorizer::new(),
         outcome_sinks,
+        BajillionSettler::new(),
+        BajillionValidator::new(),
     )
     .unwrap();
     engine.submit(payment.clone(), None).unwrap();
@@ -391,6 +550,7 @@ fn missing_request_matches_bajillion_adapter_fault_accounting() {
     assert_eq!(report.verified, 0);
     assert_eq!(report.acknowledged, 0);
     assert_eq!(report.faults, 1);
+    assert!(!report.valid);
     assert_eq!(
         report.balances[payment.payer as usize],
         scenario.initial_balance - payment.amount
@@ -399,6 +559,150 @@ fn missing_request_matches_bajillion_adapter_fault_accounting() {
         report.balances[payment.payee as usize],
         scenario.initial_balance + payment.amount
     );
+}
+
+struct FaultingAuthorizer(BajillionAuthorizer);
+
+impl Authorizer for FaultingAuthorizer {
+    type Request = Option<SignedRequest>;
+    type SenderState = <BajillionAuthorizer as Authorizer>::SenderState;
+    type Handoff = Row<PublicKey, u64>;
+
+    fn authorize(
+        &self,
+        request: &Self::Request,
+        epoch: u64,
+        sender: &mut Self::SenderState,
+        admit: &mut dyn FnMut(&mut dyn FnMut() -> bool) -> Decision,
+    ) -> Decision {
+        let decision = self.0.authorize(request, epoch, sender, admit);
+        if decision == Decision::Accepted {
+            Decision::Rejected(Reason::Malformed)
+        } else {
+            decision
+        }
+    }
+
+    fn handoff(&self, account: u32, sender: &Self::SenderState) -> Option<Self::Handoff> {
+        self.0.handoff(account, sender)
+    }
+
+    fn handoff_credit_total(&self, handoff: &Self::Handoff) -> u128 {
+        self.0.handoff_credit_total(handoff)
+    }
+
+    fn roll_epoch(&self, sender: &mut Self::SenderState) {
+        self.0.roll_epoch(sender);
+    }
+
+    fn verification_count(&self, request: &Self::Request, callback_calls: u64) -> u64 {
+        self.0.verification_count(request, callback_calls)
+    }
+}
+
+#[test]
+fn fault_marks_run_invalid_even_when_close_is_valid() {
+    let mut scenario = Scenario::new(23, 1);
+    scenario.spend_rule = SpendRule::DeferredTwoEpochs;
+    scenario.epoch_length = Some(1);
+    let (payments, decisions, balances, _) = reference(&scenario);
+    let requests = requests_for_trace(&scenario, &payments, &decisions, None);
+    let (sinks, records) = sinks(1);
+    let engine = Engine::new(
+        EngineConfig {
+            lanes: 1,
+            queue_capacity: 4,
+            scenario: scenario.clone(),
+            on_thread_start: None,
+            validator: ValidatorMode::Deferred,
+        },
+        FaultingAuthorizer(BajillionAuthorizer::new()),
+        sinks,
+        BajillionSettler::new(),
+        BajillionValidator::new(),
+    )
+    .unwrap();
+    engine
+        .submit(payments[0].clone(), requests[0].clone())
+        .unwrap();
+    engine.end_epoch(0).unwrap();
+    let report = engine.shutdown().unwrap();
+    assert_eq!(
+        records.lock().unwrap()[0].1,
+        Decision::Rejected(Reason::Malformed)
+    );
+    assert_eq!(report.balances, balances);
+    assert_eq!(report.faults, 1);
+    assert_eq!(report.closes_valid, report.closes);
+    assert_eq!(report.closes_invalid, 0);
+    assert!(!report.valid);
+}
+
+struct MisreportingAuthorizer(BajillionAuthorizer);
+
+impl Authorizer for MisreportingAuthorizer {
+    type Request = Option<SignedRequest>;
+    type SenderState = <BajillionAuthorizer as Authorizer>::SenderState;
+    type Handoff = Row<PublicKey, u64>;
+
+    fn authorize(
+        &self,
+        request: &Self::Request,
+        epoch: u64,
+        sender: &mut Self::SenderState,
+        admit: &mut dyn FnMut(&mut dyn FnMut() -> bool) -> Decision,
+    ) -> Decision {
+        self.0.authorize(request, epoch, sender, admit)
+    }
+
+    fn handoff(&self, account: u32, sender: &Self::SenderState) -> Option<Self::Handoff> {
+        self.0.handoff(account, sender)
+    }
+
+    fn handoff_credit_total(&self, handoff: &Self::Handoff) -> u128 {
+        self.0.handoff_credit_total(handoff) + 1
+    }
+
+    fn roll_epoch(&self, sender: &mut Self::SenderState) {
+        self.0.roll_epoch(sender);
+    }
+
+    fn verification_count(&self, request: &Self::Request, callback_calls: u64) -> u64 {
+        self.0.verification_count(request, callback_calls)
+    }
+}
+
+#[test]
+fn credit_handoff_mismatch_marks_run_invalid() {
+    let mut scenario = Scenario::new(29, 1);
+    scenario.spend_rule = SpendRule::DeferredTwoEpochs;
+    scenario.epoch_length = Some(1);
+    let (payments, decisions, balances, _) = reference(&scenario);
+    let requests = requests_for_trace(&scenario, &payments, &decisions, None);
+    let (sinks, _) = sinks(1);
+    let engine = Engine::new(
+        EngineConfig {
+            lanes: 1,
+            queue_capacity: 4,
+            scenario: scenario.clone(),
+            on_thread_start: None,
+            validator: ValidatorMode::Deferred,
+        },
+        MisreportingAuthorizer(BajillionAuthorizer::new()),
+        sinks,
+        BajillionSettler::new(),
+        BajillionValidator::new(),
+    )
+    .unwrap();
+    engine
+        .submit(payments[0].clone(), requests[0].clone())
+        .unwrap();
+    engine.end_epoch(0).unwrap();
+    let report = engine.shutdown().unwrap();
+    assert_eq!(report.balances, balances);
+    assert_eq!(report.faults, 0);
+    assert_eq!(report.closes_valid, report.closes);
+    assert!(!report.valid);
 }
 
 #[test]
@@ -413,9 +717,205 @@ fn oversupplied_scenario_is_rejected() {
             queue_capacity: 1,
             scenario,
             on_thread_start: None,
+            validator: ValidatorMode::Deferred,
         },
         BajillionAuthorizer::new(),
         outcome_sinks,
+        BajillionSettler::new(),
+        BajillionValidator::new(),
     );
     assert_eq!(result.err(), Some(EngineError::OversuppliedScenario));
+}
+
+#[test]
+fn credit_pickup_at_e1_e2_boundary() {
+    let (scenario, payments, decisions, balances) = credit_boundary_fixture();
+    assert_eq!(decisions[1], Decision::Rejected(Reason::InsufficientFunds));
+    assert_eq!(decisions[2], Decision::Accepted);
+    let (report, records, _) = run_deferred(&scenario, 1, &payments, &decisions, &balances);
+    assert!(report.valid);
+    assert_eq!(
+        decision_groups(&records),
+        expected_groups(&payments, &decisions)
+    );
+}
+
+struct BlockingSettler {
+    inner: BajillionSettler,
+    started: mpsc::Sender<()>,
+    release: mpsc::Receiver<()>,
+}
+
+impl Settler<Row<PublicKey, u64>> for BlockingSettler {
+    type Close = BajillionClose;
+
+    fn settle(&mut self, epoch: u64, handoffs: Vec<(u32, Row<PublicKey, u64>)>) -> Self::Close {
+        if epoch == 0 {
+            self.started.send(()).unwrap();
+            self.release.recv().unwrap();
+        }
+        self.inner.settle(epoch, handoffs)
+    }
+}
+
+#[test]
+fn settlement_behind_lane_waits_and_counts() {
+    let (scenario, payments, decisions, balances) = credit_boundary_fixture();
+    let requests = requests_for_trace(&scenario, &payments, &decisions, None);
+    let (sinks, records) = sinks(1);
+    let (started_sender, started_receiver) = mpsc::channel();
+    let (release_sender, release_receiver) = mpsc::channel();
+    let engine = Engine::new(
+        EngineConfig {
+            lanes: 1,
+            queue_capacity: 16,
+            scenario: scenario.clone(),
+            on_thread_start: None,
+            validator: ValidatorMode::Deferred,
+        },
+        BajillionAuthorizer::new(),
+        sinks,
+        BlockingSettler {
+            inner: BajillionSettler::new(),
+            started: started_sender,
+            release: release_receiver,
+        },
+        BajillionValidator::new(),
+    )
+    .unwrap();
+    engine
+        .submit(payments[0].clone(), requests[0].clone())
+        .unwrap();
+    engine.end_epoch(0).unwrap();
+    started_receiver
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    engine
+        .submit(payments[1].clone(), requests[1].clone())
+        .unwrap();
+    engine.end_epoch(1).unwrap();
+    wait_for_records(&records, 2);
+    thread::sleep(Duration::from_millis(20));
+    release_sender.send(()).unwrap();
+    engine
+        .submit(payments[2].clone(), requests[2].clone())
+        .unwrap();
+    engine.end_epoch(2).unwrap();
+    let report = engine.shutdown().unwrap();
+    assert!(report.backpressure_events >= 1);
+    assert_eq!(report.balances, balances);
+    assert!(report.valid);
+    assert_eq!(
+        decision_groups(&records.lock().unwrap()),
+        expected_groups(&payments, &decisions)
+    );
+}
+
+#[test]
+fn normal_run_no_backpressure() {
+    let scenario = scenario(Workload::Uniform, 1_003);
+    let (payments, decisions, balances, _) = reference(&scenario);
+    let (report, records, _) = run_deferred_mode(
+        &scenario,
+        4,
+        &payments,
+        &decisions,
+        &balances,
+        ValidatorMode::Deferred,
+        Duration::from_millis(20),
+    );
+    assert_eq!(
+        decision_groups(&records),
+        expected_groups(&payments, &decisions)
+    );
+    assert_eq!(report.backpressure_events, 0);
+}
+
+#[test]
+fn deferred_validator_validates_every_close() {
+    let scenario = scenario(Workload::Uniform, 1_003);
+    let (payments, decisions, balances, _) = reference(&scenario);
+    let (report, _, _) = run_deferred(&scenario, 2, &payments, &decisions, &balances);
+    assert_eq!(report.closes, 3);
+    assert_eq!(report.closes_valid, report.closes);
+    assert_eq!(report.closes_invalid, 0);
+}
+
+#[test]
+fn concurrent_validator_keeps_up() {
+    let scenario = scenario(Workload::Uniform, 1_003);
+    let (payments, decisions, balances, _) = reference(&scenario);
+    let (report, _, _) = run_deferred_mode(
+        &scenario,
+        2,
+        &payments,
+        &decisions,
+        &balances,
+        ValidatorMode::Concurrent { threads: 2 },
+        Duration::ZERO,
+    );
+    assert_eq!(report.closes_valid, report.closes);
+    assert_eq!(report.closes_invalid, 0);
+    assert!(report.max_validator_backlog > 0);
+    assert!(report.valid);
+}
+
+struct CorruptingSettler(BajillionSettler);
+
+impl Settler<Row<PublicKey, u64>> for CorruptingSettler {
+    type Close = BajillionClose;
+
+    fn settle(&mut self, epoch: u64, handoffs: Vec<(u32, Row<PublicKey, u64>)>) -> Self::Close {
+        let mut close = self.0.settle(epoch, handoffs);
+        if epoch == 0 {
+            let mut encoded = close.signed_close.encode().to_vec();
+            let last = encoded.len() - 1;
+            encoded[last] ^= 1;
+            close.signed_close = SignedClose::decode_cfg(
+                encoded,
+                &Limits {
+                    rows: 10_000,
+                    receivers: 10_000,
+                    withdrawals: 0,
+                },
+            )
+            .unwrap();
+        }
+        close
+    }
+}
+
+#[test]
+fn invalid_close_marks_run_invalid() {
+    let mut scenario = Scenario::new(17, 1);
+    scenario.spend_rule = SpendRule::DeferredTwoEpochs;
+    scenario.epoch_length = Some(1);
+    let (payments, decisions, balances, _) = reference(&scenario);
+    let requests = requests_for_trace(&scenario, &payments, &decisions, None);
+    let (sinks, _) = sinks(1);
+    let engine = Engine::new(
+        EngineConfig {
+            lanes: 1,
+            queue_capacity: 4,
+            scenario: scenario.clone(),
+            on_thread_start: None,
+            validator: ValidatorMode::Deferred,
+        },
+        BajillionAuthorizer::new(),
+        sinks,
+        CorruptingSettler(BajillionSettler::new()),
+        BajillionValidator::new(),
+    )
+    .unwrap();
+    engine
+        .submit(payments[0].clone(), requests[0].clone())
+        .unwrap();
+    engine.end_epoch(0).unwrap();
+    wait_for_close(&engine, 0);
+    let report = engine.shutdown().unwrap();
+    assert_eq!(report.balances, balances);
+    assert_eq!(report.closes, 1);
+    assert_eq!(report.closes_invalid, 1);
+    assert_eq!(report.closes_valid, 0);
+    assert!(!report.valid);
 }
