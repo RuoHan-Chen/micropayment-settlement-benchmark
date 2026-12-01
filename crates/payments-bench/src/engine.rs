@@ -2031,6 +2031,8 @@ final_queue_limit = 0.01
             "bench/e2-scaling-repeated-pairs.toml",
             "bench/e2-scaling-uniform.toml",
             "bench/e3-engine.toml",
+            "bench/e4-latency-L4.toml",
+            "bench/e4-latency-L6.toml",
             "bench/e9-profile-L1.toml",
             "bench/e9-profile-L4.toml",
             "bench/e10-validators.toml",

@@ -1,0 +1,10 @@
+# Operator PR 7 (E4, L=6): uniform stream under DeferredTwoEpochs. The highest E4 rate at L=6
+# needs 94000 x 25 s payments.
+seed = 1
+accounts = 10000
+payments = 2400000
+spend_rule = "deferred_two_epochs"
+epoch_length = 1000
+
+[workload]
+kind = "uniform"
