@@ -30,7 +30,7 @@ Runs that failed the p99 condition, by class (W = a lane waited for credits ≥ 
 | | Prediction | Result |
 |---|---|---|
 | R1 | L=4 is no longer non-monotonic | **Confirmed.** 4/5, 2/5, 1/5, then 0/5 |
-| R2 | Passing runs have wait fraction < 1% | **Confirmed.** All 18 passing runs are below 0.3% |
+| R2 | Passing runs have wait fraction < 1% | **Confirmed.** All 20 passing runs are below 0.3% |
 | R3 | At ≥ 49,000/s, at least 60% of failing runs are W | **Confirmed.** 22 of 33 (67%) |
 | R4 | At ≤ 35,000/s, failing runs are mostly N | **Refuted.** 5 of 7 are S, 2 are N |
 | R5 | At 42,000/s, L=6 passes at least as many runs as L=4 | **Confirmed.** 4/5 against 1/5 |
@@ -42,7 +42,7 @@ Runs that failed the p99 condition, by class (W = a lane waited for credits ≥ 
 - **L=6 is still non-monotonic at its lowest rate:** 31,000/s passes 2/5. So shuffling does not explain every low-rate failure.
 - **Two failure modes:**
   - **Overload (W):** at high rates, lanes spend 1.4–6% of the run blocked waiting for credits. This is the settlement-paced regime PR 7 described.
-  - **Slow lane (S):** at lower rates, one lane hands its epoch over 17–30 ms after the median lane, without waiting on credits. Passing runs are 1–9 ms.
+  - **Slow lane (S):** at lower rates, one lane hands its epoch over 17–30 ms after the median lane, without waiting on credits. Passing runs are mostly 1–9 ms; two reach 12.6 and 13.7 ms.
 - **The late lane is a different lane from epoch to epoch and run to run.** Per-lane payment counts are balanced within 0.6%. So S is not payment imbalance and not one bad CPU.
 - **Inference, not measured: stalls of individual lane threads on the shared VM.** S failures at low rates, where lanes sleep between payments, fit vCPU wake-up or steal delays. The records cannot show steal time; recording `/proc/stat` steal per run would test this.
 - **Settlement lag** (credits published minus the latest handoff) has a p99 of 7–11 ms in passing runs and up to 25 ms in failing ones. Settlement is not the trigger in S runs, but it adds to the tail.
