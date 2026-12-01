@@ -28,7 +28,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     error::Error,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
     sync::{
         mpsc::{self, Receiver, Sender},
         Arc, Mutex,
@@ -601,6 +600,7 @@ fn reference_balances(scenario: &Scenario, payments: &[Payment], count: usize) -
 
 type StartQueues = Arc<Vec<Mutex<VecDeque<usize>>>>;
 type StartTimes = Arc<Mutex<Vec<Option<Instant>>>>;
+type QueueSampleMark = (Instant, usize);
 
 struct TimedOutcome {
     id: u64,
@@ -613,14 +613,12 @@ struct TimedOutcome {
 struct TimedSink {
     lane: usize,
     starts: StartQueues,
-    completed: Arc<AtomicU64>,
     sender: Sender<TimedOutcome>,
 }
 
 impl OutcomeSink for TimedSink {
     fn record(&mut self, payment_id: u64, decision: Decision) {
         let completed_at = Instant::now();
-        self.completed.fetch_add(1, Ordering::Relaxed);
         let start = self
             .starts
             .get(self.lane)
@@ -639,7 +637,6 @@ impl OutcomeSink for TimedSink {
 fn timed_sinks(
     lanes: usize,
     positions: usize,
-    completed: Arc<AtomicU64>,
 ) -> (
     Vec<Box<dyn OutcomeSink>>,
     Receiver<TimedOutcome>,
@@ -658,7 +655,6 @@ fn timed_sinks(
             Box::new(TimedSink {
                 lane,
                 starts: Arc::clone(&starts),
-                completed: Arc::clone(&completed),
                 sender: sender.clone(),
             }) as Box<dyn OutcomeSink>
         })
@@ -827,8 +823,7 @@ fn run_closed(
         watchdog,
         max_run,
     } = runtime;
-    let completed = Arc::new(AtomicU64::new(0));
-    let (sinks, receiver, starts, start_times) = timed_sinks(run.lanes, payments.len(), completed);
+    let (sinks, receiver, starts, start_times) = timed_sinks(run.lanes, payments.len());
     let worker_start_times = Arc::clone(&start_times);
     let worker = thread::spawn(move || {
         pinning.apply_driver();
@@ -958,9 +953,7 @@ fn run_open(
     let first_measured = (rate * config.warmup_seconds).ceil() as usize;
     let lanes = run.lanes;
     let accounts = scenario.accounts;
-    let completed = Arc::new(AtomicU64::new(0));
-    let (sinks, receiver, starts, start_times) =
-        timed_sinks(lanes, offered_total, Arc::clone(&completed));
+    let (sinks, receiver, starts, start_times) = timed_sinks(lanes, offered_total);
     let (message_sender, message_receiver) = mpsc::channel::<OpenMessage>();
     let (ready_sender, ready_receiver) = mpsc::channel::<Result<(), String>>();
     let worker_scenario = scenario.clone();
@@ -1028,7 +1021,7 @@ fn run_open(
     let sample_interval = Duration::from_millis(config.queue_sample_interval_ms);
     let mut next_position = 0usize;
     let mut next_sample = Duration::from_secs_f64(config.warmup_seconds);
-    let mut queue_samples = Vec::new();
+    let mut queue_sample_marks = Vec::new();
     let mut limit_reason = None;
     'schedule: loop {
         let now = Instant::now();
@@ -1070,7 +1063,7 @@ fn run_open(
         }
         let sample_at = Instant::now().min(end);
         if start + next_sample <= sample_at {
-            queue_samples.push(queue_sample(start, sample_at, next_position, &completed));
+            record_queue_sample(&mut queue_sample_marks, sample_at, next_position);
             while start + next_sample <= sample_at {
                 next_sample += sample_interval;
             }
@@ -1090,18 +1083,7 @@ fn run_open(
         wait_until(next_event);
     }
     let measurement_end = limit_reason.map_or(end, |_| Instant::now());
-    let measurement_end_offset = measurement_end.saturating_duration_since(start);
-    if queue_samples
-        .last()
-        .is_none_or(|(time, _)| (*time - measurement_end_offset.as_secs_f64()).abs() > f64::EPSILON)
-    {
-        queue_samples.push(queue_sample(
-            start,
-            measurement_end,
-            next_position,
-            &completed,
-        ));
-    }
+    record_queue_sample(&mut queue_sample_marks, measurement_end, next_position);
     message_sender
         .send(OpenMessage::Stop)
         .map_err(|_| "open-loop driver stopped before shutdown".to_string())?;
@@ -1113,6 +1095,7 @@ fn run_open(
     let mut outcomes = receiver.into_iter().collect::<Vec<_>>();
     outcomes.sort_by_key(|outcome| outcome.position.unwrap_or(usize::MAX));
     assign_latencies(&mut outcomes, &start_times);
+    let queue_samples = queue_samples_from_outcomes(queue_sample_marks, &outcomes, start);
     let accepted_in_window = outcomes
         .iter()
         .filter(|outcome| {
@@ -1162,20 +1145,40 @@ fn wait_until(deadline: Instant) {
     }
 }
 
-fn queue_depth(submitted: usize, completed: &AtomicU64) -> u64 {
-    (submitted as u64).saturating_sub(completed.load(Ordering::Relaxed))
-}
-
-fn queue_sample(
-    start: Instant,
+fn record_queue_sample(
+    samples: &mut Vec<QueueSampleMark>,
     sample_at: Instant,
     submitted: usize,
-    completed: &AtomicU64,
-) -> (f64, u64) {
-    (
-        sample_at.saturating_duration_since(start).as_secs_f64(),
-        queue_depth(submitted, completed),
-    )
+) {
+    if let Some((last_at, last_submitted)) = samples.last_mut() {
+        if *last_at == sample_at {
+            *last_submitted = submitted;
+            return;
+        }
+    }
+    samples.push((sample_at, submitted));
+}
+
+fn queue_samples_from_outcomes(
+    samples: Vec<QueueSampleMark>,
+    outcomes: &[TimedOutcome],
+    start: Instant,
+) -> Vec<(f64, u64)> {
+    let mut completed_at = outcomes
+        .iter()
+        .map(|outcome| outcome.completed_at)
+        .collect::<Vec<_>>();
+    completed_at.sort_unstable();
+    samples
+        .into_iter()
+        .map(|(sample_at, submitted)| {
+            let completed = completed_at.partition_point(|at| *at <= sample_at);
+            (
+                sample_at.saturating_duration_since(start).as_secs_f64(),
+                submitted.saturating_sub(completed) as u64,
+            )
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1762,12 +1765,10 @@ final_queue_limit = 0.01
     #[test]
     fn timed_sink_correlates_duplicate_ids_in_lane_order() {
         let starts = Arc::new(vec![Mutex::new(VecDeque::from([3, 4]))]);
-        let completed = Arc::new(AtomicU64::new(0));
         let (sender, receiver) = mpsc::channel();
         let mut sink = TimedSink {
             lane: 0,
             starts,
-            completed: Arc::clone(&completed),
             sender,
         };
         sink.record(42, Decision::Accepted);
@@ -1777,7 +1778,6 @@ final_queue_limit = 0.01
             .map(|outcome| outcome.position.unwrap())
             .collect::<Vec<_>>();
         assert_eq!(positions, [3, 4]);
-        assert_eq!(completed.load(Ordering::Relaxed), 2);
     }
 
     #[test]
@@ -1788,7 +1788,6 @@ final_queue_limit = 0.01
         let mut sink = TimedSink {
             lane: 0,
             starts,
-            completed: Arc::new(AtomicU64::new(0)),
             sender,
         };
         sink.record(7, Decision::Accepted);
@@ -1803,11 +1802,31 @@ final_queue_limit = 0.01
     }
 
     #[test]
-    fn queue_depth_is_submitted_minus_completed() {
-        let completed = AtomicU64::new(3);
-        assert_eq!(queue_depth(10, &completed), 7);
-        completed.fetch_add(2, Ordering::Relaxed);
-        assert_eq!(queue_depth(10, &completed), 5);
+    fn queue_sample_ignores_completions_after_the_cutoff() {
+        let start = Instant::now();
+        let end = start + Duration::from_secs(1);
+        let completed_at = [
+            start + Duration::from_millis(100),
+            start + Duration::from_millis(400),
+            end,
+            end + Duration::from_millis(100),
+        ];
+        let outcomes = completed_at
+            .into_iter()
+            .enumerate()
+            .map(|(id, completed_at)| TimedOutcome {
+                id: id as u64,
+                position: Some(id),
+                decision: Decision::Accepted,
+                completed_at,
+                latency_ns: None,
+            })
+            .collect::<Vec<_>>();
+        let mut sample_marks = Vec::new();
+        record_queue_sample(&mut sample_marks, end, 5);
+
+        let samples = queue_samples_from_outcomes(sample_marks, &outcomes, start);
+        assert_eq!(samples, [(1.0, 2)]);
     }
 
     #[test]
