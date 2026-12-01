@@ -11,7 +11,7 @@ bench=$(realpath "$1")
 out_dir=$(realpath -m "$2")
 bench_name=$(basename "$bench" .toml)
 perf_data_dir=/home/ubuntu/perf-data
-perf_data="$perf_data_dir/$bench_name.data"
+perf_data="$perf_data_dir/$bench_name-$(date -u +%Y%m%dT%H%M%SZ).data"
 
 perf_help=$(perf record -h 2>&1 || true)
 if [[ "$perf_help" != *"--control"* \
@@ -73,6 +73,7 @@ if [[ ! -s "$out_dir/perf-symbols.txt" ]]; then
     exit 1
 fi
 
+echo "$perf_data" > "$out_dir/perf-data-path.txt"
 echo "perf data: $perf_data"
 echo "symbol report: $out_dir/perf-symbols.txt"
 echo "DSO report: $out_dir/perf-dso.txt"
