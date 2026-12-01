@@ -400,7 +400,11 @@ fn observe(
 
 /// Nearest-rank percentile over `population` payments, of which only `sorted` finished.
 /// Unfinished payments count as slower than every finished one.
-fn censored_percentile_ms(sorted: &[u64], population: usize, quantile: f64) -> Option<f64> {
+pub(crate) fn censored_percentile_ms(
+    sorted: &[u64],
+    population: usize,
+    quantile: f64,
+) -> Option<f64> {
     if population == 0 {
         return None;
     }
@@ -416,7 +420,7 @@ fn t_critical_95(degrees_of_freedom: usize) -> f64 {
 }
 
 /// Least-squares slope and the upper bound of its 95% interval.
-fn slope_with_upper_bound(samples: &[(f64, u64)]) -> Option<(f64, f64)> {
+pub(crate) fn slope_with_upper_bound(samples: &[(f64, u64)]) -> Option<(f64, f64)> {
     let count = samples.len();
     if count < 3 {
         return None;

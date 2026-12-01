@@ -1,4 +1,4 @@
-use commonware_clearing::bajillion::{Amounts, Epoch, Namespace, Request, State, States};
+use commonware_clearing::bajillion::{Amounts, Epoch, Request, State, States};
 use commonware_cryptography::{
     ed25519::{PrivateKey, PublicKey},
     sha256::Digest,
@@ -6,6 +6,8 @@ use commonware_cryptography::{
 };
 use payments_core::{scenario::Scenario, trace::Payment};
 use std::collections::HashMap;
+
+pub use commonware_clearing::bajillion::Namespace;
 
 pub const NAMESPACE_BYTES: &[u8] = b"_PAYMENTS_BENCH_BAJILLION";
 pub const FIRST_EPOCH: Epoch = 1;

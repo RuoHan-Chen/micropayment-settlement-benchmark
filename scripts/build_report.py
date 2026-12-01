@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build report tables, figures and the claim map from checked-in raw results.
 
-usage: build_report.py <results-root> <output-directory>
+usage: build_report.py <results-root> <output-directory> [--engine-records <directory>]
 
 <results-root> holds one directory per bench run (for example results/linux-smoke). Finite-trace
 runs are read from every `records.csv`; saturation is read from `m1b-saturation/points.csv`.
@@ -10,6 +10,7 @@ Outputs:
   finite-summary.csv / .md    medians per scenario and strategy, with claim ids
   saturation-summary.csv / .md  FR6 (strict) and relaxed-rule pass counts per strategy, with claim ids
   claims.csv                  every reported number -> scenario file, bench config, raw file, filter
+  engine-summary.csv          operator engine points, when --engine-records is supplied
   figures/finite-metrics.png, figures/saturation-frontier.png
 
 Finite-trace numbers are completion rates, not sustainable throughput.
@@ -150,10 +151,93 @@ def write_table(path, header, rows):
             handle.write("| " + " | ".join(str(cell) for cell in row) + " |\n")
 
 
+def engine_claims(records_directory, output_directory, claims):
+    path = records_directory / "records.csv"
+    rows = read(path)
+    groups = defaultdict(list)
+    is_true = lambda value: str(value).lower() == "true"
+    for row in rows:
+        key = (row["bench"], row["scenario"], row["driver"], int(row["lanes"]),
+               int(row["validators"]), row.get("offered_rate", ""))
+        groups[key].append(row)
+
+    headers = [
+        "claim", "bench", "scenario", "driver", "lanes", "validators", "offered_rate",
+        "runs", "valid_runs", "pass_correctness", "pass_p99", "pass_final_queue",
+        "pass_queue_slope", "accepted_per_second_median", "latency_p50_ms_median",
+        "latency_p95_ms_median", "latency_p99_ms_median", "latency_max_ms_median",
+    ]
+    summary = []
+    for (bench, scenario, driver, lanes, validators, rate), group in sorted(groups.items()):
+        valid_rows = [row for row in group if is_true(row["valid"])]
+        claim = f"ENG-{bench}-{driver}-L{lanes}-V{validators}"
+        if rate:
+            rate_value = float(rate)
+            rate_slug = f"{rate_value:g}".replace(".", "p")
+            claim += f"-r{rate_slug}"
+        pass_counts = []
+        for field in ("pass_correctness", "pass_p99", "pass_final_queue", "pass_queue_slope"):
+            pass_counts.append(sum(is_true(row.get(field)) for row in group))
+
+        metrics = {}
+        for field in (
+            "accepted_per_second", "latency_p50_ms", "latency_p95_ms",
+            "latency_p99_ms", "latency_max_ms",
+        ):
+            values = [float(row[field]) for row in valid_rows if row.get(field, "")]
+            metrics[field] = statistics.median(values) if values else ""
+        summary.append([
+            claim, bench, scenario, driver, lanes, validators, rate, len(group),
+            len(valid_rows), *pass_counts,
+            *(f"{metrics[field]:.3f}" if metrics[field] != "" else "" for field in (
+                "accepted_per_second", "latency_p50_ms", "latency_p95_ms",
+                "latency_p99_ms", "latency_max_ms",
+            )),
+        ])
+
+        common = [
+            "operator engine driver smoke", "operator-engine",
+            f"scenarios/{scenario}.toml", f"bench/{bench}.toml", str(path.resolve()),
+        ]
+        selector = (
+            f"bench={bench}, scenario={scenario}, driver={driver}, lanes={lanes}, "
+            f"validators={validators}, offered_rate={rate or 'not_applicable'}"
+        )
+        tail = [valid_rows[0].get("commit", "")[:12] if valid_rows else "",
+                valid_rows[0].get("hardware", "") if valid_rows else "",
+                valid_rows[0].get("os", "") if valid_rows else ""]
+        values = [float(row["accepted_per_second"]) for row in valid_rows
+                  if row.get("accepted_per_second", "")]
+        if values:
+            median = statistics.median(values)
+            claims.append([claim, "accepted_per_second", f"{median:.3f}", f"{min(values):.3f}",
+                           f"{max(values):.3f}", len(values)] + common +
+                          [selector + "; finite completion or open-loop point, not a sustainability claim"] + tail)
+        p99 = [float(row["latency_p99_ms"]) for row in valid_rows if row.get("latency_p99_ms", "")]
+        if p99:
+            claims.append([f"{claim}-p99", "latency_p99_ms", f"{statistics.median(p99):.3f}",
+                           f"{min(p99):.3f}", f"{max(p99):.3f}", len(p99)] + common +
+                          [selector] + tail)
+
+    with open(output_directory / "engine-summary.csv", "w", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(headers)
+        writer.writerows(summary)
+    return claims
+
+
 def main():
-    if len(sys.argv) != 3:
+    args = sys.argv[1:]
+    engine_records = None
+    if "--engine-records" in args:
+        index = args.index("--engine-records")
+        if args.count("--engine-records") != 1 or index + 1 >= len(args):
+            sys.exit(__doc__)
+        engine_records = Path(args[index + 1])
+        del args[index:index + 2]
+    if len(args) != 2:
         sys.exit(__doc__)
-    results, output = Path(sys.argv[1]), Path(sys.argv[2])
+    results, output = Path(args[0]), Path(args[1])
     (output / "figures").mkdir(parents=True, exist_ok=True)
     claims = []
 
@@ -309,6 +393,8 @@ def main():
         fig.savefig(output / "figures" / "saturation-frontier.png", dpi=120)
 
     claims += extra_claims(results)
+    if engine_records is not None:
+        engine_claims(engine_records, output, claims)
     with open(output / "claims.csv", "w", newline="") as handle:
         writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(["claim", "metric", "median", "min", "max", "runs", "measurement", "layer", "scenario_file",

@@ -74,6 +74,7 @@ Bounded harness smoke run, also part of the gate:
 
 ```sh
 cargo run --release -p payments-bench --bin finite -- bench/smoke.toml /tmp/payments-smoke
+cargo run --release -p payments-bench --bin engine -- bench/engine-smoke.toml /home/ubuntu/pr6-engine-smoke
 ```
 
 Finite-trace results and plots (`<machine>` is `linux-smoke`, the Linux VM's result directory, or `m4`; the plot script needs matplotlib):

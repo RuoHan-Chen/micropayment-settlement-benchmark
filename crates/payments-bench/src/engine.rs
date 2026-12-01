@@ -1,0 +1,1644 @@
+//! Closed- and open-loop drivers for the operator engine.
+
+use crate::{
+    config::Limits,
+    environment::Environment,
+    finite::process_cpu_seconds,
+    output::write_records,
+    saturation::{censored_percentile_ms, slope_with_upper_bound},
+    watchdog::Watchdog,
+};
+use payments_client::{Client, Namespace, SignedRequest, NAMESPACE_BYTES};
+use payments_core::{
+    ledger::{Decision, ReferenceLedger},
+    manifest,
+    scenario::{Scenario, SpendRule},
+    trace::Payment,
+    TraceGenerator,
+};
+use payments_engine::{
+    BajillionAuthorizer, BajillionSettler, BajillionValidator, Engine, EngineConfig, EngineReport,
+    OutcomeSink, ThreadRole, ValidatorMode,
+};
+use rand::seq::SliceRandom;
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    error::Error,
+    path::{Path, PathBuf},
+    sync::{
+        mpsc::{self, Receiver, Sender},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const SHUFFLE_SEED: u64 = 0x6f70_6572_6174_6f72;
+const DEFAULT_QUEUE_CAPACITY: usize = 256;
+
+type BajillionEngine = Engine<BajillionAuthorizer, BajillionSettler, BajillionValidator>;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DriverKind {
+    #[default]
+    Closed,
+    Open,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConcurrentValidator {
+    concurrent: usize,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum ValidatorConfig {
+    Deferred(ValidatorName),
+    Concurrent(ConcurrentValidator),
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ValidatorName {
+    Deferred,
+}
+
+impl ValidatorConfig {
+    fn threads(&self) -> usize {
+        match self {
+            Self::Deferred(_) => 0,
+            Self::Concurrent(config) => config.concurrent,
+        }
+    }
+
+    fn engine_mode(&self) -> ValidatorMode {
+        match self {
+            Self::Deferred(_) => ValidatorMode::Deferred,
+            Self::Concurrent(config) => ValidatorMode::Concurrent {
+                threads: config.concurrent,
+            },
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Self::Deferred(_) => "deferred".to_string(),
+            Self::Concurrent(config) => format!("concurrent_{}", config.concurrent),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineRunConfig {
+    pub lanes: usize,
+    pub validator: ValidatorConfig,
+    /// Overrides the bench-wide driver for mixed smoke configurations.
+    #[serde(default)]
+    pub driver: Option<DriverKind>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineBenchConfig {
+    pub name: String,
+    pub scenario: PathBuf,
+    pub runs: Vec<EngineRunConfig>,
+    #[serde(default)]
+    pub driver: DriverKind,
+    pub repetitions: u32,
+    #[serde(default)]
+    pub warmup: u32,
+    #[serde(default = "enabled")]
+    pub seed_check: bool,
+    #[serde(default)]
+    pub oversubscribed: bool,
+    #[serde(default = "default_queue_capacity")]
+    pub queue_capacity: usize,
+    #[serde(default)]
+    pub offered_rates: Vec<f64>,
+    #[serde(default = "default_warmup_seconds")]
+    pub warmup_seconds: f64,
+    #[serde(default = "default_measure_seconds")]
+    pub measure_seconds: f64,
+    #[serde(default = "default_queue_sample_interval_ms")]
+    pub queue_sample_interval_ms: u64,
+    #[serde(default = "default_p99_limit_ms")]
+    pub p99_limit_ms: f64,
+    #[serde(default = "default_final_window_fraction")]
+    pub final_window_fraction: f64,
+    #[serde(default = "default_queue_slope_tolerance")]
+    pub queue_slope_tolerance: f64,
+    #[serde(default = "default_final_queue_limit")]
+    pub final_queue_limit: f64,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+impl EngineBenchConfig {
+    pub fn load(path: &Path) -> Result<Self, Box<dyn Error>> {
+        let config: Self = toml::from_str(&std::fs::read_to_string(path)?)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn validate(&self) -> Result<(), Box<dyn Error>> {
+        if self.name.is_empty() || self.runs.is_empty() {
+            return Err("name and runs must not be empty".into());
+        }
+        if self.repetitions == 0 || self.queue_capacity == 0 {
+            return Err("repetitions and queue_capacity must be positive".into());
+        }
+        let any_open = self
+            .runs
+            .iter()
+            .any(|run| run.driver.unwrap_or(self.driver) == DriverKind::Open);
+        if any_open {
+            if self.offered_rates.is_empty()
+                || self
+                    .offered_rates
+                    .iter()
+                    .any(|rate| !rate.is_finite() || *rate <= 0.0)
+            {
+                return Err("open-loop offered_rates must be positive and non-empty".into());
+            }
+            let duration = self.warmup_seconds + self.measure_seconds;
+            if !self.warmup_seconds.is_finite()
+                || self.warmup_seconds <= 0.0
+                || !self.measure_seconds.is_finite()
+                || self.measure_seconds <= 0.0
+                || !duration.is_finite()
+                || duration > self.limits.max_run_seconds
+            {
+                return Err("open-loop windows must be positive and within max_run_seconds".into());
+            }
+            if self.queue_sample_interval_ms == 0 {
+                return Err("queue_sample_interval_ms must be positive".into());
+            }
+            let final_window_samples = self.measure_seconds * self.final_window_fraction * 1_000.0
+                / self.queue_sample_interval_ms as f64;
+            if !self.final_window_fraction.is_finite()
+                || self.final_window_fraction <= 0.0
+                || self.final_window_fraction > 1.0
+                || final_window_samples < 3.0
+            {
+                return Err("final window must contain at least three queue samples".into());
+            }
+            if !self.p99_limit_ms.is_finite()
+                || self.p99_limit_ms <= 0.0
+                || !self.queue_slope_tolerance.is_finite()
+                || !(0.0..1.0).contains(&self.queue_slope_tolerance)
+                || !self.final_queue_limit.is_finite()
+                || !(0.0..=1.0).contains(&self.final_queue_limit)
+            {
+                return Err("open-loop limits and fractions are out of range".into());
+            }
+        }
+        let limits = &self.limits;
+        if !(limits.max_rss_gib > 0.0
+            && limits.max_rss_gib <= 12.0
+            && limits.max_run_seconds > 0.0
+            && limits.max_run_seconds <= 60.0)
+            || limits.rss_sample_interval_ms == 0
+            || limits.rss_sample_interval_ms > 1_000
+        {
+            return Err("limits must stay within the harness safety bounds".into());
+        }
+        for run in &self.runs {
+            if run.lanes == 0 {
+                return Err("each run requires at least one lane".into());
+            }
+            if matches!(run.validator, ValidatorConfig::Concurrent(ref validator) if validator.concurrent == 0)
+            {
+                return Err("concurrent validator threads must be positive".into());
+            }
+            validate_processor_budget(run.lanes, run.validator.threads(), self.oversubscribed)?;
+        }
+        Ok(())
+    }
+
+    fn validate_scenario(&self, scenario: &Scenario) -> Result<(), Box<dyn Error>> {
+        for run in &self.runs {
+            if scenario.spend_rule == SpendRule::Immediate && run.lanes != 1 {
+                return Err("Immediate scenarios are supported only with one lane".into());
+            }
+            if scenario.spend_rule != SpendRule::Immediate
+                && scenario.spend_rule != SpendRule::DeferredTwoEpochs
+            {
+                return Err("engine bench scenarios must use deferred_two_epochs".into());
+            }
+            if run.driver.unwrap_or(self.driver) == DriverKind::Open {
+                for rate in &self.offered_rates {
+                    let offered = (rate * (self.warmup_seconds + self.measure_seconds)).ceil();
+                    if !offered.is_finite() || offered > scenario.payments as f64 {
+                        return Err(format!(
+                            "scenario has too few payments for offered rate {rate}"
+                        )
+                        .into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn load_scenario(&self, config_path: &Path) -> Result<Scenario, Box<dyn Error>> {
+        let base = config_path.parent().unwrap_or(Path::new("."));
+        let scenario = Scenario::load(base.join(&self.scenario))?;
+        self.validate_scenario(&scenario)?;
+        Ok(scenario)
+    }
+}
+
+fn enabled() -> bool {
+    true
+}
+
+fn default_queue_capacity() -> usize {
+    DEFAULT_QUEUE_CAPACITY
+}
+
+fn default_warmup_seconds() -> f64 {
+    0.25
+}
+
+fn default_measure_seconds() -> f64 {
+    1.0
+}
+
+fn default_queue_sample_interval_ms() -> u64 {
+    10
+}
+
+fn default_p99_limit_ms() -> f64 {
+    10.0
+}
+
+fn default_final_window_fraction() -> f64 {
+    0.5
+}
+
+fn default_queue_slope_tolerance() -> f64 {
+    0.001
+}
+
+fn default_final_queue_limit() -> f64 {
+    0.01
+}
+
+pub fn validate_processor_budget(
+    lanes: usize,
+    validators: usize,
+    oversubscribed: bool,
+) -> Result<(), String> {
+    if lanes == 0 {
+        return Err("at least one lane is required".to_string());
+    }
+    let workers = lanes
+        .checked_add(validators)
+        .ok_or_else(|| "lane and validator count overflow".to_string())?;
+    if workers > 6 && !oversubscribed {
+        return Err(format!(
+            "L + V must be at most 6 unless oversubscribed=true (got {workers})"
+        ));
+    }
+    Ok(())
+}
+
+pub fn cpu_assignments(lanes: usize, validators: usize) -> BTreeMap<String, usize> {
+    let mut assignments = BTreeMap::new();
+    assignments.insert("driver".to_string(), 0);
+    assignments.insert("settlement".to_string(), 1);
+    for lane in 0..lanes {
+        assignments.insert(format!("lane_{lane}"), lane + 2);
+    }
+    for validator in 0..validators {
+        assignments.insert(format!("validator_{validator}"), lanes + validator + 2);
+    }
+    assignments
+}
+
+#[derive(Clone)]
+struct Pinning {
+    planned: BTreeMap<String, usize>,
+    enabled: bool,
+    initial_reason: Option<String>,
+    actual: Arc<Mutex<BTreeMap<String, Option<usize>>>>,
+    errors: Arc<Mutex<Vec<String>>>,
+}
+
+impl Pinning {
+    fn new(lanes: usize, validators: usize) -> Self {
+        let planned = cpu_assignments(lanes, validators);
+        let available = thread::available_parallelism().map_or(1, |value| value.get());
+        let required = planned.len();
+        let initial_reason = (available < required).then(|| {
+            format!("available_parallelism reports {available} CPUs; {required} are required")
+        });
+        let actual = planned
+            .keys()
+            .map(|role| (role.clone(), None))
+            .collect::<BTreeMap<_, _>>();
+        Self {
+            planned,
+            enabled: initial_reason.is_none(),
+            initial_reason,
+            actual: Arc::new(Mutex::new(actual)),
+            errors: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn apply(&self, role: &str) {
+        if !self.enabled {
+            return;
+        }
+        let Some(cpu) = self.planned.get(role).copied() else {
+            if let Ok(mut errors) = self.errors.lock() {
+                errors.push(format!("no CPU assignment exists for role {role}"));
+            }
+            return;
+        };
+        match pin_current_thread(cpu) {
+            Ok(()) => {
+                if let Ok(mut actual) = self.actual.lock() {
+                    actual.insert(role.to_string(), Some(cpu));
+                }
+            }
+            Err(error) => {
+                if let Ok(mut errors) = self.errors.lock() {
+                    errors.push(format!("{role} CPU {cpu}: {error}"));
+                }
+            }
+        }
+    }
+
+    fn apply_driver(&self) {
+        self.apply("driver");
+    }
+
+    fn thread_hook(&self) -> Option<Arc<dyn Fn(ThreadRole) + Send + Sync>> {
+        if !self.enabled {
+            return None;
+        }
+        let pinning = self.clone();
+        Some(Arc::new(move |role| match role {
+            ThreadRole::Lane(lane) => pinning.apply(&format!("lane_{lane}")),
+            ThreadRole::Settlement => pinning.apply("settlement"),
+            ThreadRole::Validator(index) => pinning.apply(&format!("validator_{index}")),
+        }))
+    }
+
+    fn result(&self) -> (bool, Option<String>, BTreeMap<String, Option<usize>>) {
+        let actual = self
+            .actual
+            .lock()
+            .map(|actual| actual.clone())
+            .unwrap_or_default();
+        let errors = self
+            .errors
+            .lock()
+            .map(|errors| errors.clone())
+            .unwrap_or_default();
+        let pinned = self.enabled
+            && errors.is_empty()
+            && !actual.is_empty()
+            && actual.values().all(Option::is_some);
+        let reason = self.initial_reason.clone().or_else(|| {
+            if !errors.is_empty() {
+                Some(errors.join("; "))
+            } else if !pinned {
+                Some("not all thread roles were pinned".to_string())
+            } else {
+                None
+            }
+        });
+        (pinned, reason, actual)
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn pin_current_thread(cpu: usize) -> Result<(), String> {
+    if cpu >= std::mem::size_of::<libc::cpu_set_t>() * 8 {
+        return Err("CPU id is outside cpu_set_t".to_string());
+    }
+    // SAFETY: the set is initialized before CPU_SET writes the selected in-range CPU, and the
+    // kernel reads exactly the cpu_set_t size passed to sched_setaffinity.
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::CPU_ZERO(&mut set);
+        libc::CPU_SET(cpu, &mut set);
+        if libc::sched_setaffinity(
+            0,
+            std::mem::size_of::<libc::cpu_set_t>(),
+            &set as *const libc::cpu_set_t,
+        ) != 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pin_current_thread(_cpu: usize) -> Result<(), String> {
+    Err("CPU affinity is supported only on Linux".to_string())
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct EngineRecord {
+    pub bench: String,
+    pub scenario: String,
+    pub driver: DriverKind,
+    pub repetition: u32,
+    pub order_index: usize,
+    pub lanes: usize,
+    pub validators: usize,
+    pub validator_mode: String,
+    pub oversubscribed: bool,
+    pub pinned: bool,
+    pub pinning_reason: Option<String>,
+    pub cpu_assignment: BTreeMap<String, Option<usize>>,
+    pub offered_rate: Option<f64>,
+    pub accepted: u64,
+    pub rejected: u64,
+    pub accepted_in_window: Option<u64>,
+    pub wall_seconds: f64,
+    pub accepted_per_second: f64,
+    pub throughput_kind: &'static str,
+    pub latency_p50_ms: Option<f64>,
+    pub latency_p95_ms: Option<f64>,
+    pub latency_p99_ms: Option<f64>,
+    pub latency_max_ms: Option<f64>,
+    pub warmup_seconds: Option<f64>,
+    pub measure_seconds: Option<f64>,
+    pub queue_final_depth: Option<u64>,
+    pub queue_max_depth: Option<u64>,
+    pub queue_slope: Option<f64>,
+    pub queue_slope_upper_95: Option<f64>,
+    pub pass_correctness: Option<bool>,
+    pub pass_p99: Option<bool>,
+    pub pass_final_queue: Option<bool>,
+    pub pass_queue_slope: Option<bool>,
+    pub backpressure_events: u64,
+    pub closes: u64,
+    pub closes_valid: u64,
+    pub closes_invalid: u64,
+    pub max_validator_backlog: u64,
+    pub cpu_seconds: f64,
+    pub peak_rss_bytes: u64,
+    pub decisions_match: bool,
+    pub correctness_error: Option<String>,
+    pub balances_match: bool,
+    pub engine_valid: bool,
+    pub faults: u64,
+    pub valid: bool,
+    pub seed: u64,
+    #[serde(flatten)]
+    pub environment: Environment,
+}
+
+struct PreparedScenario {
+    name: String,
+    payments: Vec<Payment>,
+    decisions: Vec<Decision>,
+}
+
+fn prepare_scenario(
+    scenario: &Scenario,
+    path: &Path,
+    seed_check: bool,
+) -> Result<PreparedScenario, Box<dyn Error>> {
+    let answer = manifest::run(scenario);
+    let payments = TraceGenerator::new(scenario).collect::<Vec<_>>();
+    let decisions = answer
+        .manifest
+        .iter()
+        .map(|entry| entry.decision)
+        .collect::<Vec<_>>();
+    if payments.len() != decisions.len() {
+        return Err("trace and answer key lengths differ".into());
+    }
+    if seed_check {
+        let repeated = TraceGenerator::new(scenario).collect::<Vec<_>>();
+        if repeated.len() != payments.len()
+            || repeated
+                .iter()
+                .zip(&payments)
+                .any(|(left, right)| left.canonical_bytes() != right.canonical_bytes())
+        {
+            return Err("scenario seed did not reproduce an identical payment trace".into());
+        }
+    }
+    let mut ledger = ReferenceLedger::new(scenario);
+    for (payment, expected) in payments.iter().zip(&decisions) {
+        if ledger.apply(payment) != *expected {
+            return Err("manifest decisions diverged from ReferenceLedger".into());
+        }
+    }
+    let name = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or("scenario path has no file name")?
+        .to_string();
+    Ok(PreparedScenario {
+        name,
+        payments,
+        decisions,
+    })
+}
+
+fn prepare_requests(
+    scenario: &Scenario,
+    payments: &[Payment],
+    decisions: &[Decision],
+) -> Vec<Option<Box<SignedRequest>>> {
+    let mut client = Client::new(scenario, Namespace::new(NAMESPACE_BYTES));
+    let mut requests = Vec::with_capacity(payments.len());
+    let epoch_length = scenario.epoch_length;
+    for (position, (payment, decision)) in payments.iter().zip(decisions).enumerate() {
+        let request = client
+            .prepare(payment)
+            .map(|prepared| client.record(prepared, *decision == Decision::Accepted))
+            .map(Box::new);
+        requests.push(request);
+        if let Some(length) = epoch_length {
+            if scenario.spend_rule == SpendRule::DeferredTwoEpochs
+                && (position as u64 + 1).is_multiple_of(length)
+            {
+                client.roll_epoch();
+            }
+        }
+    }
+    requests
+}
+
+fn reference_balances(scenario: &Scenario, payments: &[Payment], count: usize) -> Vec<u64> {
+    let mut ledger = ReferenceLedger::new(scenario);
+    for payment in payments.iter().take(count) {
+        ledger.apply(payment);
+    }
+    ledger.balances().to_vec()
+}
+
+#[derive(Clone, Copy)]
+struct StartTime {
+    position: usize,
+    at: Instant,
+}
+
+type StartQueues = Arc<Vec<Mutex<VecDeque<StartTime>>>>;
+
+struct TimedOutcome {
+    id: u64,
+    position: Option<usize>,
+    decision: Decision,
+    completed_at: Instant,
+    latency_ns: Option<u64>,
+}
+
+struct TimedSink {
+    lane: usize,
+    starts: StartQueues,
+    completion_times: Arc<Mutex<Vec<Instant>>>,
+    sender: Sender<TimedOutcome>,
+}
+
+impl OutcomeSink for TimedSink {
+    fn record(&mut self, payment_id: u64, decision: Decision) {
+        let completed_at = Instant::now();
+        let start = self
+            .starts
+            .get(self.lane)
+            .and_then(|starts| starts.lock().ok())
+            .and_then(|mut starts| starts.pop_front());
+        if let Ok(mut completion_times) = self.completion_times.lock() {
+            completion_times.push(completed_at);
+        }
+        let _ = self.sender.send(TimedOutcome {
+            id: payment_id,
+            position: start.map(|start| start.position),
+            decision,
+            completed_at,
+            latency_ns: start
+                .map(|start| completed_at.saturating_duration_since(start.at).as_nanos() as u64),
+        });
+    }
+}
+
+fn timed_sinks(
+    lanes: usize,
+    completion_times: Arc<Mutex<Vec<Instant>>>,
+) -> (
+    Vec<Box<dyn OutcomeSink>>,
+    Receiver<TimedOutcome>,
+    StartQueues,
+) {
+    let (sender, receiver) = mpsc::channel();
+    let starts = Arc::new(
+        (0..lanes)
+            .map(|_| Mutex::new(VecDeque::new()))
+            .collect::<Vec<_>>(),
+    );
+    let sinks = (0..lanes)
+        .map(|lane| {
+            Box::new(TimedSink {
+                lane,
+                starts: Arc::clone(&starts),
+                completion_times: Arc::clone(&completion_times),
+                sender: sender.clone(),
+            }) as Box<dyn OutcomeSink>
+        })
+        .collect();
+    (sinks, receiver, starts)
+}
+
+fn routed_lane(payer: u32, accounts: u32, lanes: usize) -> usize {
+    if payer < accounts {
+        payer as usize % lanes
+    } else {
+        0
+    }
+}
+
+fn record_start(
+    starts: &StartQueues,
+    payer: u32,
+    accounts: u32,
+    lanes: usize,
+    position: usize,
+    at: Instant,
+) {
+    if let Some(queue) = starts.get(routed_lane(payer, accounts, lanes)) {
+        if let Ok(mut queue) = queue.lock() {
+            queue.push_back(StartTime { position, at });
+        }
+    }
+}
+
+fn create_engine(
+    scenario: Scenario,
+    run: &EngineRunConfig,
+    queue_capacity: usize,
+    pinning: &Pinning,
+    sinks: Vec<Box<dyn OutcomeSink>>,
+) -> Result<BajillionEngine, String> {
+    Engine::new(
+        EngineConfig {
+            lanes: run.lanes,
+            queue_capacity,
+            scenario,
+            on_thread_start: pinning.thread_hook(),
+            validator: run.validator.engine_mode(),
+        },
+        BajillionAuthorizer::new(),
+        sinks,
+        BajillionSettler::new(),
+        BajillionValidator::new(),
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn mark_boundary(
+    engine: &BajillionEngine,
+    scenario: &Scenario,
+    position: usize,
+    next_epoch: &mut u64,
+) -> Result<(), String> {
+    if let Some(length) = scenario.epoch_length {
+        if scenario.spend_rule == SpendRule::DeferredTwoEpochs
+            && (position as u64 + 1).is_multiple_of(length)
+        {
+            engine
+                .end_epoch(*next_epoch)
+                .map_err(|error| error.to_string())?;
+            *next_epoch += 1;
+        }
+    }
+    Ok(())
+}
+
+fn finish_epochs(
+    engine: &BajillionEngine,
+    scenario: &Scenario,
+    count: usize,
+    next_epoch: u64,
+) -> Result<(), String> {
+    if count == 0 {
+        return Ok(());
+    }
+    if scenario.spend_rule == SpendRule::Immediate {
+        return engine.end_epoch(0).map_err(|error| error.to_string());
+    }
+    let length = scenario
+        .epoch_length
+        .ok_or_else(|| "deferred scenario has no epoch_length".to_string())?;
+    if !(count as u64).is_multiple_of(length) {
+        engine
+            .end_epoch(next_epoch)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+struct ClosedOutput {
+    report: EngineReport,
+    outcomes: Vec<TimedOutcome>,
+    first_submit: Option<Instant>,
+    expected_outcomes: usize,
+    execution_seconds: f64,
+    cpu_seconds: f64,
+}
+
+fn run_closed(
+    scenario: Scenario,
+    run: EngineRunConfig,
+    queue_capacity: usize,
+    pinning: Pinning,
+    payments: Vec<Payment>,
+    requests: Vec<Option<Box<SignedRequest>>>,
+) -> Result<ClosedOutput, String> {
+    let completion_times = Arc::new(Mutex::new(Vec::new()));
+    let (sinks, receiver, starts) = timed_sinks(run.lanes, completion_times);
+    let worker = thread::spawn(move || {
+        pinning.apply_driver();
+        let engine = create_engine(scenario.clone(), &run, queue_capacity, &pinning, sinks)?;
+        let cpu_start = process_cpu_seconds();
+        let start = Instant::now();
+        let mut first_submit = None;
+        let mut next_epoch = 0;
+        for (position, (payment, request)) in payments.iter().zip(requests).enumerate() {
+            let submitted = Instant::now();
+            first_submit.get_or_insert(submitted);
+            record_start(
+                &starts,
+                payment.payer,
+                scenario.accounts,
+                run.lanes,
+                position,
+                submitted,
+            );
+            engine
+                .submit(payment.clone(), request.map(|request| *request))
+                .map_err(|error| error.to_string())?;
+            mark_boundary(&engine, &scenario, position, &mut next_epoch)?;
+        }
+        finish_epochs(&engine, &scenario, payments.len(), next_epoch)?;
+        let report = engine.shutdown().map_err(|error| error.to_string())?;
+        Ok::<_, String>((
+            report,
+            first_submit,
+            payments.len(),
+            start.elapsed().as_secs_f64(),
+            process_cpu_seconds() - cpu_start,
+        ))
+    });
+    let (report, first_submit, expected_outcomes, execution_seconds, cpu_seconds) = worker
+        .join()
+        .map_err(|_| "closed-loop driver thread panicked".to_string())??;
+    let mut outcomes = receiver.into_iter().collect::<Vec<_>>();
+    outcomes.sort_by_key(|outcome| outcome.position.unwrap_or(usize::MAX));
+    Ok(ClosedOutput {
+        report,
+        outcomes,
+        first_submit,
+        expected_outcomes,
+        execution_seconds,
+        cpu_seconds,
+    })
+}
+
+enum OpenMessage {
+    Submit {
+        position: usize,
+        payment: Payment,
+        request: Option<Box<SignedRequest>>,
+    },
+    Stop,
+}
+
+struct OpenOutput {
+    report: EngineReport,
+    outcomes: Vec<TimedOutcome>,
+    queue_samples: Vec<(f64, u64)>,
+    queue_final_depth: u64,
+    queue_max_depth: u64,
+    offered_total: usize,
+    first_measured: usize,
+    offered_in_window: usize,
+    accepted_in_window: u64,
+    measurement_end: Instant,
+    wall_seconds: f64,
+    execution_seconds: f64,
+    cpu_seconds: f64,
+}
+
+fn run_open(
+    scenario: Scenario,
+    run: EngineRunConfig,
+    config: &EngineBenchConfig,
+    pinning: Pinning,
+    payments: &[Payment],
+    mut requests: Vec<Option<Box<SignedRequest>>>,
+    rate: f64,
+) -> Result<OpenOutput, String> {
+    let total_seconds = config.warmup_seconds + config.measure_seconds;
+    let offered_total = (rate * total_seconds).ceil() as usize;
+    if offered_total > payments.len() {
+        return Err("open-loop point offers more payments than the scenario contains".to_string());
+    }
+    let first_measured = (rate * config.warmup_seconds).ceil() as usize;
+    let offered_in_window = offered_total.saturating_sub(first_measured);
+    let lanes = run.lanes;
+    let accounts = scenario.accounts;
+    let completion_times = Arc::new(Mutex::new(Vec::new()));
+    let (sinks, receiver, starts) = timed_sinks(lanes, completion_times.clone());
+    let (message_sender, message_receiver) = mpsc::channel::<OpenMessage>();
+    let (ready_sender, ready_receiver) = mpsc::channel::<Result<(), String>>();
+    let worker_scenario = scenario.clone();
+    let queue_capacity = config.queue_capacity;
+    let worker = thread::spawn(move || {
+        pinning.apply_driver();
+        let engine = match create_engine(
+            worker_scenario.clone(),
+            &run,
+            queue_capacity,
+            &pinning,
+            sinks,
+        ) {
+            Ok(engine) => engine,
+            Err(error) => {
+                let _ = ready_sender.send(Err(error.clone()));
+                return Err(error);
+            }
+        };
+        let _ = ready_sender.send(Ok(()));
+        let cpu_start = process_cpu_seconds();
+        let mut next_epoch = 0;
+        let mut submitted_count = 0;
+        while let Ok(message) = message_receiver.recv() {
+            match message {
+                OpenMessage::Submit {
+                    position,
+                    payment,
+                    request,
+                } => {
+                    engine
+                        .submit(payment, request.map(|request| *request))
+                        .map_err(|error| error.to_string())?;
+                    submitted_count = position + 1;
+                    mark_boundary(&engine, &worker_scenario, position, &mut next_epoch)?;
+                }
+                OpenMessage::Stop => break,
+            }
+        }
+        finish_epochs(&engine, &worker_scenario, submitted_count, next_epoch)?;
+        let report = engine.shutdown().map_err(|error| error.to_string())?;
+        Ok::<_, String>((report, process_cpu_seconds() - cpu_start))
+    });
+    ready_receiver
+        .recv()
+        .map_err(|_| "open-loop driver failed before becoming ready".to_string())??;
+
+    let start = Instant::now();
+    let end = start + Duration::from_secs_f64(total_seconds);
+    let sample_interval = Duration::from_millis(config.queue_sample_interval_ms);
+    let mut next_position = 0usize;
+    let mut next_sample = Duration::from_secs_f64(config.warmup_seconds);
+    let mut queue_samples = Vec::new();
+    loop {
+        let now = Instant::now();
+        while next_position < offered_total {
+            let offset = Duration::from_nanos((next_position as f64 / rate * 1e9) as u64);
+            let scheduled_at = start + offset;
+            if scheduled_at > now {
+                break;
+            }
+            record_start(
+                &starts,
+                payments[next_position].payer,
+                accounts,
+                lanes,
+                next_position,
+                scheduled_at,
+            );
+            message_sender
+                .send(OpenMessage::Submit {
+                    position: next_position,
+                    payment: payments[next_position].clone(),
+                    request: requests[next_position].take(),
+                })
+                .map_err(|_| {
+                    "open-loop driver stopped before all arrivals were submitted".to_string()
+                })?;
+            next_position += 1;
+        }
+        while start + next_sample <= now && start + next_sample <= end {
+            queue_samples.push(queue_sample(
+                start,
+                next_sample,
+                rate,
+                offered_total,
+                &completion_times,
+            ));
+            next_sample += sample_interval;
+        }
+        if now >= end {
+            break;
+        }
+        let next_arrival = if next_position < offered_total {
+            start + Duration::from_nanos((next_position as f64 / rate * 1e9) as u64)
+        } else {
+            end
+        };
+        let next_event = next_arrival.min(start + next_sample).min(end);
+        wait_until(next_event);
+    }
+    if queue_samples
+        .last()
+        .is_none_or(|(time, _)| (*time - total_seconds).abs() > f64::EPSILON)
+    {
+        queue_samples.push(queue_sample(
+            start,
+            Duration::from_secs_f64(total_seconds),
+            rate,
+            offered_total,
+            &completion_times,
+        ));
+    }
+    message_sender
+        .send(OpenMessage::Stop)
+        .map_err(|_| "open-loop driver stopped before shutdown".to_string())?;
+    drop(message_sender);
+    let (report, cpu_seconds) = worker
+        .join()
+        .map_err(|_| "open-loop driver thread panicked".to_string())??;
+    let execution_seconds = start.elapsed().as_secs_f64();
+    let mut outcomes = receiver.into_iter().collect::<Vec<_>>();
+    outcomes.sort_by_key(|outcome| outcome.position.unwrap_or(usize::MAX));
+    let measurement_end = start + Duration::from_secs_f64(total_seconds);
+    let accepted_in_window = outcomes
+        .iter()
+        .filter(|outcome| {
+            outcome
+                .position
+                .is_some_and(|position| position >= first_measured)
+                && outcome.completed_at <= measurement_end
+                && outcome.decision == Decision::Accepted
+        })
+        .count() as u64;
+    let queue_final_depth = queue_samples.last().map_or(0, |(_, depth)| *depth);
+    let queue_max_depth = queue_samples
+        .iter()
+        .map(|(_, depth)| *depth)
+        .max()
+        .unwrap_or(0);
+    Ok(OpenOutput {
+        report,
+        outcomes,
+        queue_samples,
+        queue_final_depth,
+        queue_max_depth,
+        offered_total,
+        first_measured,
+        offered_in_window,
+        accepted_in_window,
+        measurement_end: end,
+        wall_seconds: execution_seconds,
+        execution_seconds,
+        cpu_seconds,
+    })
+}
+
+fn wait_until(deadline: Instant) {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return;
+        }
+        if remaining > Duration::from_micros(200) {
+            thread::sleep(remaining - Duration::from_micros(100));
+        } else {
+            std::hint::spin_loop();
+        }
+    }
+}
+
+fn queue_sample(
+    start: Instant,
+    offset: Duration,
+    rate: f64,
+    offered_total: usize,
+    completion_times: &Arc<Mutex<Vec<Instant>>>,
+) -> (f64, u64) {
+    let scheduled = ((offset.as_secs_f64() * rate).floor() as usize + 1).min(offered_total);
+    let sample_at = start + offset;
+    let completed = completion_times
+        .lock()
+        .map(|times| times.iter().filter(|time| **time <= sample_at).count())
+        .unwrap_or(0);
+    (
+        offset.as_secs_f64(),
+        scheduled.saturating_sub(completed) as u64,
+    )
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Amendment1Flags {
+    pass_correctness: bool,
+    pass_p99: bool,
+    pass_final_queue: bool,
+    pass_queue_slope: bool,
+}
+
+fn evaluate_amendment1(
+    correctness: bool,
+    p99_ms: Option<f64>,
+    final_queue: u64,
+    offered_in_window: usize,
+    slope_upper_95: Option<f64>,
+    offered_rate: f64,
+    config: &EngineBenchConfig,
+) -> Amendment1Flags {
+    Amendment1Flags {
+        pass_correctness: correctness,
+        pass_p99: p99_ms.is_some_and(|p99| p99 <= config.p99_limit_ms),
+        pass_final_queue: (final_queue as f64)
+            <= offered_in_window as f64 * config.final_queue_limit,
+        pass_queue_slope: slope_upper_95
+            .is_some_and(|upper| upper <= offered_rate * config.queue_slope_tolerance),
+    }
+}
+
+fn percentile_ms(sorted: &[u64], quantile: f64) -> Option<f64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let rank = (quantile * sorted.len() as f64).ceil() as usize;
+    sorted
+        .get(rank.clamp(1, sorted.len()) - 1)
+        .map(|value| *value as f64 / 1e6)
+}
+
+struct RecordContext<'a> {
+    config: &'a EngineBenchConfig,
+    scenario: &'a Scenario,
+    input: &'a PreparedScenario,
+    run: &'a EngineRunConfig,
+    driver: DriverKind,
+    repetition: u32,
+    order_index: usize,
+    offered_rate: Option<f64>,
+    pinning: &'a Pinning,
+    expected_balances: &'a [u64],
+    environment: &'a Environment,
+    watchdog: &'a Watchdog,
+}
+
+fn build_record(context: RecordContext<'_>, output: DriverOutput) -> EngineRecord {
+    let RecordContext {
+        config,
+        scenario,
+        input,
+        run,
+        driver,
+        repetition,
+        order_index,
+        offered_rate,
+        pinning,
+        expected_balances,
+        environment,
+        watchdog,
+    } = context;
+    let (pinned, pinning_reason, cpu_assignment) = pinning.result();
+    let mut outcomes = output.outcomes;
+    outcomes.sort_by_key(|outcome| outcome.position.unwrap_or(usize::MAX));
+    let outcome_count_matches = outcomes.len() == output.expected_outcomes;
+    let correctness_error = outcomes
+        .iter()
+        .find_map(|outcome| match outcome.position {
+            None => Some(format!("outcome {} has no submit position", outcome.id)),
+            Some(position) if position >= output.expected_outcomes => Some(format!(
+                "outcome {} has out-of-range position {position}",
+                outcome.id
+            )),
+            Some(position) if position >= input.payments.len() => Some(format!(
+                "outcome {} has unknown position {position}",
+                outcome.id
+            )),
+            Some(position) if input.payments[position].id != outcome.id => Some(format!(
+                "position {position}: expected payment {}, got {}",
+                input.payments[position].id, outcome.id
+            )),
+            Some(position) if input.decisions[position] != outcome.decision => Some(format!(
+                "payment {} at position {position}: expected {:?}, got {:?}",
+                outcome.id, input.decisions[position], outcome.decision
+            )),
+            Some(_) => None,
+        })
+        .or_else(|| {
+            (!outcome_count_matches).then(|| {
+                format!(
+                    "expected {} outcomes, got {}",
+                    output.expected_outcomes,
+                    outcomes.len()
+                )
+            })
+        });
+    let correct = correctness_error.is_none();
+    let accepted = outcomes
+        .iter()
+        .filter(|outcome| outcome.decision == Decision::Accepted)
+        .count() as u64;
+    let rejected = outcomes.len() as u64 - accepted;
+    let actual_balances_match = output.report.balances == expected_balances;
+    let run_within_limits =
+        output.execution_seconds <= config.limits.max_run_seconds && !watchdog.over_limit();
+    let correctness_valid =
+        correct && outcome_count_matches && actual_balances_match && output.report.valid;
+    let valid = correctness_valid && run_within_limits;
+    let mut latencies = outcomes
+        .iter()
+        .filter_map(|outcome| outcome.latency_ns)
+        .collect::<Vec<_>>();
+    latencies.sort_unstable();
+    let latency_max_ms = latencies.last().map(|nanos| *nanos as f64 / 1e6);
+    let mut record = EngineRecord {
+        bench: config.name.clone(),
+        scenario: input.name.clone(),
+        driver,
+        repetition,
+        order_index,
+        lanes: run.lanes,
+        validators: run.validator.threads(),
+        validator_mode: run.validator.name(),
+        oversubscribed: config.oversubscribed,
+        pinned,
+        pinning_reason,
+        cpu_assignment,
+        offered_rate,
+        accepted,
+        rejected,
+        accepted_in_window: None,
+        wall_seconds: output.wall_seconds,
+        accepted_per_second: if output.wall_seconds > 0.0 {
+            accepted as f64 / output.wall_seconds
+        } else {
+            0.0
+        },
+        throughput_kind: "finite_completion",
+        latency_p50_ms: percentile_ms(&latencies, 0.50),
+        latency_p95_ms: percentile_ms(&latencies, 0.95),
+        latency_p99_ms: percentile_ms(&latencies, 0.99),
+        latency_max_ms,
+        warmup_seconds: None,
+        measure_seconds: None,
+        queue_final_depth: None,
+        queue_max_depth: None,
+        queue_slope: None,
+        queue_slope_upper_95: None,
+        pass_correctness: None,
+        pass_p99: None,
+        pass_final_queue: None,
+        pass_queue_slope: None,
+        backpressure_events: output.report.backpressure_events,
+        closes: output.report.closes,
+        closes_valid: output.report.closes_valid,
+        closes_invalid: output.report.closes_invalid,
+        max_validator_backlog: output.report.max_validator_backlog,
+        cpu_seconds: output.cpu_seconds,
+        peak_rss_bytes: watchdog.take_peak_rss(),
+        decisions_match: correct && outcome_count_matches,
+        correctness_error,
+        balances_match: actual_balances_match,
+        engine_valid: output.report.valid,
+        faults: output.report.faults,
+        valid,
+        seed: scenario.seed,
+        environment: environment.clone(),
+    };
+    if let Some(open) = output.open {
+        let first_measured = open.first_measured;
+        let measurement_end = open.measurement_end;
+        let mut measured_latencies = outcomes
+            .iter()
+            .filter(|outcome| {
+                outcome
+                    .position
+                    .is_some_and(|position| position >= first_measured)
+                    && outcome.completed_at <= measurement_end
+            })
+            .filter_map(|outcome| outcome.latency_ns)
+            .collect::<Vec<_>>();
+        measured_latencies.sort_unstable();
+        record.latency_max_ms = measured_latencies.last().map(|nanos| *nanos as f64 / 1e6);
+        let p50 = censored_percentile_ms(&measured_latencies, open.offered_in_window, 0.50);
+        let p95 = censored_percentile_ms(&measured_latencies, open.offered_in_window, 0.95);
+        let p99 = censored_percentile_ms(&measured_latencies, open.offered_in_window, 0.99);
+        let final_start =
+            config.warmup_seconds + config.measure_seconds * (1.0 - config.final_window_fraction);
+        let final_window = open
+            .queue_samples
+            .iter()
+            .copied()
+            .filter(|(time, _)| *time >= final_start)
+            .collect::<Vec<_>>();
+        let slope = slope_with_upper_bound(&final_window);
+        let flags = evaluate_amendment1(
+            correctness_valid,
+            p99,
+            open.queue_final_depth,
+            open.offered_in_window,
+            slope.map(|(_, upper)| upper),
+            offered_rate.unwrap_or_default(),
+            config,
+        );
+        record.accepted_in_window = Some(open.accepted_in_window);
+        record.accepted_per_second = open.accepted_in_window as f64 / config.measure_seconds;
+        record.throughput_kind = "open_loop";
+        record.latency_p50_ms = p50;
+        record.latency_p95_ms = p95;
+        record.latency_p99_ms = p99;
+        record.warmup_seconds = Some(config.warmup_seconds);
+        record.measure_seconds = Some(config.measure_seconds);
+        record.queue_final_depth = Some(open.queue_final_depth);
+        record.queue_max_depth = Some(open.queue_max_depth);
+        record.queue_slope = slope.map(|(estimate, _)| estimate);
+        record.queue_slope_upper_95 = slope.map(|(_, upper)| upper);
+        record.pass_correctness = Some(flags.pass_correctness);
+        record.pass_p99 = Some(flags.pass_p99);
+        record.pass_final_queue = Some(flags.pass_final_queue);
+        record.pass_queue_slope = Some(flags.pass_queue_slope);
+    }
+    record
+}
+
+struct OpenMetrics {
+    queue_samples: Vec<(f64, u64)>,
+    queue_final_depth: u64,
+    queue_max_depth: u64,
+    first_measured: usize,
+    offered_in_window: usize,
+    accepted_in_window: u64,
+    measurement_end: Instant,
+}
+
+struct DriverOutput {
+    report: EngineReport,
+    outcomes: Vec<TimedOutcome>,
+    wall_seconds: f64,
+    execution_seconds: f64,
+    cpu_seconds: f64,
+    expected_outcomes: usize,
+    open: Option<OpenMetrics>,
+}
+
+struct RunPointContext<'a> {
+    config: &'a EngineBenchConfig,
+    scenario: &'a Scenario,
+    input: &'a PreparedScenario,
+    run: &'a EngineRunConfig,
+    driver: DriverKind,
+    repetition: u32,
+    order_index: usize,
+    offered_rate: Option<f64>,
+    environment: &'a Environment,
+    watchdog: &'a Watchdog,
+}
+
+fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error>> {
+    let RunPointContext {
+        config,
+        scenario,
+        input,
+        run,
+        driver,
+        repetition,
+        order_index,
+        offered_rate,
+        environment,
+        watchdog,
+    } = context;
+    let requests = prepare_requests(scenario, &input.payments, &input.decisions);
+    let validators = run.validator.threads();
+    let pinning = Pinning::new(run.lanes, validators);
+    let measured = match driver {
+        DriverKind::Closed => {
+            let payments = input.payments.clone();
+            let output = run_closed(
+                scenario.clone(),
+                run.clone(),
+                config.queue_capacity,
+                pinning.clone(),
+                payments,
+                requests,
+            )
+            .map_err(|error| format!("closed run failed: {error}"))?;
+            let wall_seconds = output
+                .first_submit
+                .and_then(|first| {
+                    output
+                        .outcomes
+                        .iter()
+                        .map(|outcome| outcome.completed_at)
+                        .max()
+                        .map(|last| last.saturating_duration_since(first).as_secs_f64())
+                })
+                .unwrap_or_default();
+            let execution_seconds = output.execution_seconds;
+            let cpu_seconds = output.cpu_seconds;
+            DriverOutput {
+                report: output.report,
+                outcomes: output.outcomes,
+                wall_seconds,
+                execution_seconds,
+                cpu_seconds,
+                expected_outcomes: output.expected_outcomes,
+                open: None,
+            }
+        }
+        DriverKind::Open => {
+            let rate = offered_rate.ok_or("open-loop run has no offered rate")?;
+            let output = run_open(
+                scenario.clone(),
+                run.clone(),
+                config,
+                pinning.clone(),
+                &input.payments,
+                requests,
+                rate,
+            )
+            .map_err(|error| format!("open run failed: {error}"))?;
+            let open = OpenMetrics {
+                queue_samples: output.queue_samples,
+                queue_final_depth: output.queue_final_depth,
+                queue_max_depth: output.queue_max_depth,
+                first_measured: output.first_measured,
+                offered_in_window: output.offered_in_window,
+                accepted_in_window: output.accepted_in_window,
+                measurement_end: output.measurement_end,
+            };
+            let report = output.report;
+            let execution_seconds = output.execution_seconds;
+            let cpu_seconds = output.cpu_seconds;
+            let wall_seconds = output.wall_seconds;
+            let expected_outcomes = output.offered_total;
+            let outcomes = output.outcomes;
+            DriverOutput {
+                report,
+                outcomes,
+                wall_seconds,
+                execution_seconds,
+                cpu_seconds,
+                expected_outcomes,
+                open: Some(open),
+            }
+        }
+    };
+    let processed = measured.expected_outcomes;
+    let expected_balances = reference_balances(scenario, &input.payments, processed);
+    Ok(build_record(
+        RecordContext {
+            config,
+            scenario,
+            input,
+            run,
+            driver,
+            repetition,
+            order_index,
+            offered_rate,
+            pinning: &pinning,
+            expected_balances: &expected_balances,
+            environment,
+            watchdog,
+        },
+        measured,
+    ))
+}
+
+pub fn run_bench(
+    config: &EngineBenchConfig,
+    config_path: &Path,
+    output: &Path,
+) -> Result<bool, Box<dyn Error>> {
+    let scenario = config.load_scenario(config_path)?;
+    let scenario_path = config_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(&config.scenario);
+    let input = prepare_scenario(&scenario, &scenario_path, config.seed_check)?;
+    let environment = Environment::capture();
+    if environment.build_profile != "release" {
+        eprintln!(
+            "warning: debug build; engine results are smoke checks, not performance measurements"
+        );
+    }
+    let watchdog = Watchdog::start(
+        (config.limits.max_rss_gib * (1u64 << 30) as f64) as u64,
+        Duration::from_millis(config.limits.rss_sample_interval_ms),
+    );
+    let mut records = Vec::new();
+    let mut valid = true;
+    let mut order_rng = ChaCha8Rng::seed_from_u64(SHUFFLE_SEED);
+
+    for warmup_index in 0..config.warmup {
+        let mut order = (0..config.runs.len()).collect::<Vec<_>>();
+        order.shuffle(&mut order_rng);
+        for run_index in order {
+            let run = &config.runs[run_index];
+            let driver = run.driver.unwrap_or(config.driver);
+            let rates: Vec<Option<f64>> = if driver == DriverKind::Open {
+                config.offered_rates.iter().copied().map(Some).collect()
+            } else {
+                vec![None]
+            };
+            for rate in rates {
+                let warmup = run_point(RunPointContext {
+                    config,
+                    scenario: &scenario,
+                    input: &input,
+                    run,
+                    driver,
+                    repetition: warmup_index,
+                    order_index: 0,
+                    offered_rate: rate,
+                    environment: &environment,
+                    watchdog: &watchdog,
+                })?;
+                if !warmup.valid {
+                    return Err(format!("warmup {warmup_index} was invalid").into());
+                }
+            }
+        }
+    }
+
+    for repetition in 0..config.repetitions {
+        let mut order = (0..config.runs.len()).collect::<Vec<_>>();
+        order.shuffle(&mut order_rng);
+        for (order_index, run_index) in order.into_iter().enumerate() {
+            let run = &config.runs[run_index];
+            let driver = run.driver.unwrap_or(config.driver);
+            let rates: Vec<Option<f64>> = if driver == DriverKind::Open {
+                config.offered_rates.iter().copied().map(Some).collect()
+            } else {
+                vec![None]
+            };
+            for rate in rates {
+                let record = run_point(RunPointContext {
+                    config,
+                    scenario: &scenario,
+                    input: &input,
+                    run,
+                    driver,
+                    repetition,
+                    order_index,
+                    offered_rate: rate,
+                    environment: &environment,
+                    watchdog: &watchdog,
+                })?;
+                eprintln!(
+                    "{} {} L={} V={} rep {}: valid={} accepted={}",
+                    record.bench,
+                    record.driver.as_str(),
+                    record.lanes,
+                    record.validators,
+                    record.repetition,
+                    record.valid,
+                    record.accepted
+                );
+                valid &= record.valid;
+                records.push(record);
+                write_records(output, "records", &records)?;
+                if !valid || watchdog.over_limit() {
+                    break;
+                }
+            }
+            if !valid || watchdog.over_limit() {
+                break;
+            }
+        }
+        if !valid || watchdog.over_limit() {
+            break;
+        }
+    }
+    write_records(output, "records", &records)?;
+    std::fs::copy(config_path, output.join("bench.toml"))?;
+    eprintln!("wrote {} records to {}", records.len(), output.display());
+    Ok(valid && !records.is_empty())
+}
+
+impl DriverKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Open => "open",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID_CONFIG: &str = r#"
+name = "engine-test"
+scenario = "../scenarios/engine-smoke.toml"
+runs = [{ lanes = 1, validator = "deferred" }]
+driver = "closed"
+repetitions = 1
+warmup = 0
+seed_check = true
+offered_rates = [2000.0]
+warmup_seconds = 0.1
+measure_seconds = 0.2
+queue_sample_interval_ms = 10
+p99_limit_ms = 10.0
+final_window_fraction = 0.5
+queue_slope_tolerance = 0.001
+final_queue_limit = 0.01
+"#;
+
+    #[test]
+    fn processor_budget_validation() {
+        assert!(validate_processor_budget(4, 2, false).is_ok());
+        assert!(validate_processor_budget(6, 1, false).is_err());
+        assert!(validate_processor_budget(8, 0, false).is_err());
+        assert!(validate_processor_budget(8, 0, true).is_ok());
+    }
+
+    #[test]
+    fn cpu_assignment_mapping() {
+        let assignments = cpu_assignments(2, 1);
+        assert_eq!(assignments["driver"], 0);
+        assert_eq!(assignments["settlement"], 1);
+        assert_eq!(assignments["lane_0"], 2);
+        assert_eq!(assignments["lane_1"], 3);
+        assert_eq!(assignments["validator_0"], 4);
+    }
+
+    #[test]
+    fn timed_sink_correlates_duplicate_ids_in_lane_order() {
+        let starts = Arc::new(vec![Mutex::new(VecDeque::from([
+            StartTime {
+                position: 3,
+                at: Instant::now(),
+            },
+            StartTime {
+                position: 4,
+                at: Instant::now(),
+            },
+        ]))]);
+        let completion_times = Arc::new(Mutex::new(Vec::new()));
+        let (sender, receiver) = mpsc::channel();
+        let mut sink = TimedSink {
+            lane: 0,
+            starts,
+            completion_times,
+            sender,
+        };
+        sink.record(42, Decision::Accepted);
+        sink.record(42, Decision::Accepted);
+        let positions = receiver
+            .try_iter()
+            .map(|outcome| outcome.position.unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(positions, [3, 4]);
+    }
+
+    #[test]
+    fn amendment_one_evaluates_pass_and_fail_samples() {
+        let config: EngineBenchConfig = toml::from_str(VALID_CONFIG).unwrap();
+        let passing_slope = slope_with_upper_bound(&[(0.0, 0), (1.0, 0), (2.0, 0), (3.0, 0)]);
+        let passing = evaluate_amendment1(
+            true,
+            Some(5.0),
+            1,
+            100,
+            passing_slope.map(|(_, upper)| upper),
+            2_000.0,
+            &config,
+        );
+        assert!(passing.pass_correctness);
+        assert!(passing.pass_p99);
+        assert!(passing.pass_final_queue);
+        assert!(passing.pass_queue_slope);
+
+        let failing = evaluate_amendment1(false, Some(11.0), 2, 100, Some(3.0), 2_000.0, &config);
+        assert!(!failing.pass_correctness);
+        assert!(!failing.pass_p99);
+        assert!(!failing.pass_final_queue);
+        assert!(!failing.pass_queue_slope);
+    }
+
+    #[test]
+    fn config_rejects_unknown_fields() {
+        let source = format!("{VALID_CONFIG}\nunknown = true\n");
+        let error = toml::from_str::<EngineBenchConfig>(&source).unwrap_err();
+        assert!(error.to_string().contains("unknown field `unknown`"));
+    }
+}
