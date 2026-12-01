@@ -67,6 +67,9 @@ pub struct SaturationConfig {
     pub confirmed_repetitions: u32,
     /// Confirmed rates, as fractions of each strategy's screening knee.
     pub confirm_fractions: Vec<f64>,
+    /// Optional fixed confirmed rates that bypass screening and bisection.
+    #[serde(default)]
+    pub fixed_rates: Vec<f64>,
     pub bisection_steps: u32,
     /// Closed-loop payments used to size the search.
     pub calibration_payments: u64,
@@ -116,6 +119,9 @@ impl SaturationConfig {
 
     fn validate(&self) -> Result<(), Box<dyn Error>> {
         let positive = |value: f64| value.is_finite() && value > 0.0;
+        if self.fixed_rates.iter().any(|rate| !positive(*rate)) {
+            return Err("fixed_rates must contain only finite positive rates".into());
+        }
         for phase in [self.screening, self.confirmed] {
             if !positive(phase.warmup_seconds)
                 || !positive(phase.measure_seconds)
@@ -641,7 +647,19 @@ impl Search<'_> {
         rates: &[f64],
         records: &mut Vec<PointRecord>,
         samples: &mut Vec<QueueSample>,
+        on_record: impl FnMut(&PointRecord),
+    ) -> bool {
+        self.confirm_with_order(strategies, rates, records, samples, on_record, true)
+    }
+
+    fn confirm_with_order(
+        &self,
+        strategies: &mut [Box<dyn Strategy>],
+        rates: &[f64],
+        records: &mut Vec<PointRecord>,
+        samples: &mut Vec<QueueSample>,
         mut on_record: impl FnMut(&PointRecord),
+        shuffle_order: bool,
     ) -> bool {
         let mut order_rng =
             ChaCha8Rng::seed_from_u64(self.config.order_seed ^ self.stream.scenario.seed);
@@ -649,7 +667,9 @@ impl Search<'_> {
             let mut order: Vec<(usize, f64)> = (0..strategies.len())
                 .flat_map(|index| rates.iter().map(move |rate| (index, *rate)))
                 .collect();
-            order.shuffle(&mut order_rng);
+            if shuffle_order {
+                order.shuffle(&mut order_rng);
+            }
             for (order_index, (strategy_index, rate)) in order.into_iter().enumerate() {
                 let (record, point_samples) = self.point(
                     strategies[strategy_index].as_mut(),
@@ -668,6 +688,22 @@ impl Search<'_> {
             }
         }
         true
+    }
+
+    /// Runs only the configured fixed-rate confirmed points, if present.
+    pub fn confirm_fixed_rates(
+        &self,
+        strategies: &mut [Box<dyn Strategy>],
+        records: &mut Vec<PointRecord>,
+        samples: &mut Vec<QueueSample>,
+        on_record: impl FnMut(&PointRecord),
+    ) -> Option<bool> {
+        if self.config.fixed_rates.is_empty() {
+            return None;
+        }
+        let mut rates = self.config.fixed_rates.clone();
+        rates.sort_by(f64::total_cmp);
+        Some(self.confirm_with_order(strategies, &rates, records, samples, on_record, false))
     }
 }
 
@@ -724,6 +760,7 @@ mod tests {
             },
             confirmed_repetitions: 1,
             confirm_fractions: vec![0.5],
+            fixed_rates: Vec::new(),
             bisection_steps: 1,
             calibration_payments: 500,
             headroom: 1.5,
@@ -830,5 +867,70 @@ mod tests {
         assert_eq!(rates, vec![900.0, 1_000.0, 1_800.0, 1_900.0]);
         let noisy = confirmed_rates(&[1_000.0, 1_020.0], &[0.5, 1.0], 5_000.0);
         assert_eq!(noisy, vec![500.0, 1_000.0]);
+    }
+
+    #[test]
+    fn fixed_rates_run_only_confirmed_points_at_the_configured_rates() {
+        let mut config = config();
+        config.baselines = false;
+        config.gateway_model = false;
+        config.fixed_rates = vec![20.0, 10.0];
+        config.confirmed = Phase {
+            warmup_seconds: 0.01,
+            measure_seconds: 0.06,
+        };
+        config.screening = config.confirmed;
+        config.queue_sample_interval_ms = 1;
+        config.final_window_fraction = 0.5;
+        config.validate().unwrap();
+
+        let stream = stream(2);
+        let environment = Environment::capture();
+        let watchdog = Watchdog::start(u64::MAX, Duration::from_millis(10));
+        let search = Search {
+            config: &config,
+            scenario_name: "tiny",
+            stream: &stream,
+            calibrated_rate: 100.0,
+            environment: &environment,
+            watchdog: &watchdog,
+        };
+        let mut strategies = config.strategies(&stream);
+        let mut records = Vec::new();
+        let mut samples = Vec::new();
+
+        assert_eq!(
+            search.confirm_fixed_rates(&mut strategies, &mut records, &mut samples, |_| {}),
+            Some(true)
+        );
+        assert_eq!(records.len(), config.fixed_rates.len());
+        assert!(records
+            .iter()
+            .all(|record| record.phase == PhaseKind::Confirmed));
+        let recorded_rates = records
+            .iter()
+            .map(|record| record.offered_rate)
+            .collect::<Vec<_>>();
+        assert_eq!(recorded_rates, [10.0, 20.0]);
+    }
+
+    #[test]
+    fn fixed_rates_must_be_finite_and_positive() {
+        for rate in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut config = config();
+            config.fixed_rates = vec![rate];
+            assert!(config.validate().is_err(), "accepted fixed rate {rate}");
+        }
+    }
+
+    #[test]
+    fn pr7_saturation_configs_and_scenarios_validate() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let path = root.join("bench/e3-inline-close.toml");
+        let config = SaturationConfig::load(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        config
+            .load_scenario(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     }
 }
