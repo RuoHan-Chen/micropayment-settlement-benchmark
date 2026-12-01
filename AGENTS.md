@@ -7,8 +7,12 @@ Read, in order:
 1. `docs/designs/bajillion-benchmark-study.md`
 2. `docs/implementation-plan.md`
 3. `PROGRESS.md`
+4. For the operator work: `docs/designs/bajillion-operator-engine.md`
+5. For current operator decisions and rationale: `docs/designs/operator-decisions.md`
 
-The design is the architectural source of truth. `PROGRESS.md` identifies the only increment currently authorized for implementation.
+The benchmark design remains the source of truth for existing results. The
+operator design specifies amendments for new operator experiments only.
+`PROGRESS.md` identifies the only increment currently authorized for implementation.
 
 ## Execution Contract
 
@@ -17,6 +21,10 @@ The design is the architectural source of truth. `PROGRESS.md` identifies the on
 - Do not start future increments early.
 - Stop at the active increment's completion gate.
 - Update `PROGRESS.md` with exact commands, results, deviations, risks, and the recommended next increment.
+- For operator PRs, update `docs/designs/operator-decisions.md` when a current
+  design choice changes; label consequential decisions inferred without owner
+  approval, and remove superseded choices from that living document. Keep
+  historical rationale in the PR and `PROGRESS.md`.
 - If the design conflicts with Commonware's actual API, stop and report the exact conflict. Do not invent an abstraction and label it Bajillion.
 
 ## Safety and Scope

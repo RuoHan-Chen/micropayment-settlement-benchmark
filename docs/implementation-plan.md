@@ -2,6 +2,12 @@
 
 This plan exposes the complete project trajectory while authorizing implementation one increment at a time. Every increment begins from reviewed `main`, updates `PROGRESS.md`, and stops at its completion gate.
 
+The benchmark stages below are completed historical work. The subsequent
+operator-engine PR stack is specified in `docs/designs/bajillion-operator-engine.md`;
+its current decisions live in `docs/designs/operator-decisions.md`. For operator
+work, follow the active increment in `PROGRESS.md` and the operator plan rather
+than restarting Stage 00 here.
+
 ## Stage 00: Feasibility and Related-Systems Spike
 
 Determine whether the narrowed project is executable before designing adapters.
@@ -84,4 +90,3 @@ Gate: every local run matches the reference ledger, every external run exits suc
 ## Assignment Template
 
 > Read the complete design and implementation plan for context. Implement only **Stage NN**. Do not begin later stages. First inspect the repository and propose the smallest compatible change. Preserve machine-safety limits, run the stage verification commands, update `PROGRESS.md` with evidence, and stop at the completion gate. If Commonware's real API conflicts with the design, report the exact conflict rather than inventing an abstraction.
-

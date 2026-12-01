@@ -2,16 +2,38 @@
 
 ## Current State
 
-- Design: approved, reviewed through three adversarial rounds, final review score 9/10.
+- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed; no operator code has been implemented.
 - Repository setup: complete locally.
 - Implementation: Stages 00 through 08 complete.
 - Benchmark machine: the Linux cloud-agent VM (shared, Intel Xeon, 8 logical CPUs, 31 GiB RAM), by owner decision on 2026-11-29. An Apple M4 rerun is optional.
+- The 12-PR core benchmark stack (#3, #4, #7, #8, #10-#15, #19, #20) was merged to `main` on 2026-12-01. Side experiments #16-#18 and unrelated PRs #6/#9 remain unmerged.
 
 ## Active Increment
 
+**Operator Phase 1, PR 1: Commonware API feasibility probe**
+
+Status: Authorized for the next agent to begin from current `main`; no work started.
+
+Scope: answer Open Questions 1-3 in `docs/designs/bajillion-operator-engine.md`
+with a small compile-and-run probe against pinned `commonware-clearing =2026.11.0`:
+whether request/state/signature types can cross worker threads, whether the
+public API supports one signed state covering multiple payments, and how the
+crate treats close finality. Record the exact API evidence and a go/fallback
+decision. Stop if the real API conflicts with the plan.
+
+Gate: a written, reproducible result with commands and output, and a decision
+on sender-owned lanes versus the staged-pipeline fallback. Open a PR for this
+increment and stop for review; do not start PR 2 early.
+
+Non-goals: no engine, client crate, benchmarks, networking, persistence, chain
+integration, or merge of the side experiments. Before editing, restate scope,
+files, assumptions and verification commands per `AGENTS.md`.
+
+## Previous Increment (benchmark scope)
+
 **Scope change: Linux VM results are the study's results (owner decision, 2026-11-29)**
 
-Status: Complete, pending PR review.
+Status: Complete, merged as PR #20 on 2026-12-01.
 
 The owner dropped the requirement that headline measurements come from the Apple M4: "no need to run on m4, linux or whatever env you ran is good enough". Changed: the design (dated note plus the four superseded statements), `AGENTS.md`, `README.md`, the PR template, the reports' status lines and two figure titles. Not changed: any measurement, FR6, FR14, the comparison-layer labels, the 4-worker cap on the M4, the safety budget. The directory name `results/linux-smoke` is kept to avoid rewriting every claim-map path.
 

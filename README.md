@@ -11,7 +11,9 @@ The project studies a shared outcome with different guarantees: agents receive f
 
 ## Status
 
-Design approved and implementation not started. The next increment is a bounded feasibility spike covering the current Commonware crate, its legacy unpublished benchmark harness, and a source-backed Commonware/Circle/TigerBeetle comparison.
+The benchmark study is implemented and its 12-PR core stack is merged to `main`.
+The next authorized increment is the operator engine's Commonware API feasibility
+probe (Phase 1, PR 1); no operator code is implemented yet.
 
 Read these files in order:
 
@@ -20,13 +22,19 @@ Read these files in order:
 3. [`PROGRESS.md`](PROGRESS.md) for the current authorized increment and evidence.
 4. [`AGENTS.md`](AGENTS.md) for repository-wide agent instructions.
 
+For the operator extension, also read
+[`docs/designs/bajillion-operator-engine.md`](docs/designs/bajillion-operator-engine.md)
+and its living [`design decisions`](docs/designs/operator-decisions.md).
+
 ## Ground Rules
 
 - The Linux cloud-agent VM is the benchmark machine (owner decision, 2026-11-29). An Apple M4 rerun is optional; if run, it stays capped at 4 workers.
 - No paid cloud service, public-service stress test, mainnet funds, or real credentials are required.
 - Every increment stops at its completion gate and is reviewed before the next begins.
 
-## Planned Workspace
+## Workspace
 
-The Rust workspace starts empty. Crates are added only after the Commonware feasibility spike identifies the compatible toolchain and integration boundary.
-
+The Rust workspace contains the core strategies, benchmark harness,
+partial Commonware adapter, and local Gateway model. The planned client and
+operator-engine crates are described in the operator design; they do not exist
+yet.
