@@ -84,6 +84,22 @@ One settlement period ("epoch") in which every account sends to one recipient. C
 - The 1,000,000-transfer runs vary by a factor of 2.7 on this VM's shared disk.
 - TigerBeetle checks no signatures: it trusts its clients. Signature checking is about 33 of 35 microseconds per payment in our strategies, so most of the gap to the other rows is work TigerBeetle does not do.
 
+## Hot-recipient workload and saturation (added later)
+
+Hot recipient (10 payees receive 80% of 100K payments), finite-trace completion rates, medians of 5:
+
+| Strategy | Payments/s | CPU s per 1M | Settlement bytes per payment |
+|---|---:|---:|---:|
+| individual | 29,431 | 34.8 | 96.0 |
+| ordered-batch | 28,528 | 35.9 | 96.0 |
+| net-clearing | 29,327 | 34.9 | 22.8 |
+| Circle-style model | 15,721 | 65.2 | 22.9 |
+| bajillion-partial | 12,804 | 80.0 | 132.3 |
+
+Popular payees shrink a net settlement but not the Bajillion close, whose rows follow payers.
+
+Open-loop saturation of the Circle-style model and `bajillion-partial`: no sustainable rate was established. With 1,000 payments per close, p99 exceeded the 10 ms limit at every rate tried. With 100 per close, median p99 was 2.7 to 3.7 ms up to 10,765 payments/s, but 0 of 40 confirmed runs pass the design's FR6 queue rule. Details: `report/linux-smoke/saturation-protocols-summary.md` and `PROGRESS.md`.
+
 ## What each system guarantees
 
 | | Baselines | Circle-style model / Circle Gateway | Bajillion | TigerBeetle |

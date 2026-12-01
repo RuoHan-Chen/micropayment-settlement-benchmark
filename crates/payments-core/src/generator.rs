@@ -93,6 +93,26 @@ impl TraceGenerator {
                 let index = self.rng.gen_range(0..self.pairs.len());
                 self.pairs[index]
             }
+            Workload::HotRecipient {
+                recipients,
+                hot_share_ppm,
+            } => {
+                let (recipients, hot_share_ppm) = (*recipients, *hot_share_ppm);
+                let hot = self.rng.gen_range(0..PPM_DENOMINATOR) < hot_share_ppm;
+                let payee = self.rng.gen_range(
+                    0..if hot {
+                        recipients
+                    } else {
+                        self.scenario.accounts
+                    },
+                );
+                // The payer is any account but the payee, so a hot payee stays hot.
+                let mut payer = self.rng.gen_range(0..self.scenario.accounts - 1);
+                if payer >= payee {
+                    payer += 1;
+                }
+                (payer, payee)
+            }
         }
     }
 

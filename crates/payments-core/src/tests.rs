@@ -208,7 +208,14 @@ fn check_size_scenario(scenario: &Scenario) -> crate::manifest::Run {
 #[test]
 fn traces_are_correct_and_deterministic_at_all_sizes_and_workloads() {
     for payments in [100, 1_000, 10_000] {
-        for workload in [Workload::Uniform, Workload::RepeatedPairs { pairs: 100 }] {
+        for workload in [
+            Workload::Uniform,
+            Workload::RepeatedPairs { pairs: 100 },
+            Workload::HotRecipient {
+                recipients: 3,
+                hot_share_ppm: 800_000,
+            },
+        ] {
             let scenario = scenario(17, 128, payments, workload);
             let first = check_size_scenario(&scenario);
             let second = run(&scenario);
@@ -281,4 +288,28 @@ proptest! {
         prop_assert_eq!(first.manifest, second.manifest);
         prop_assert_eq!(first.final_hash, second.final_hash);
     }
+}
+
+#[test]
+fn hot_recipient_sends_the_configured_share_to_the_hot_payees() {
+    let workload = Workload::HotRecipient {
+        recipients: 10,
+        hot_share_ppm: 800_000,
+    };
+    let scenario = scenario(21, 1_000, 20_000, workload);
+    let trace: Vec<Payment> = TraceGenerator::new(&scenario).collect();
+    let hot = trace.iter().filter(|payment| payment.payee < 10).count();
+    // 80% directly plus 1% of the uniform remainder, within sampling error.
+    assert!(
+        (15_800..=16_300).contains(&hot),
+        "{hot} payments to hot payees"
+    );
+    assert!(trace.iter().all(|payment| payment.payer != payment.payee));
+
+    let mut invalid = scenario.clone();
+    invalid.workload = Workload::HotRecipient {
+        recipients: 0,
+        hot_share_ppm: 800_000,
+    };
+    assert!(invalid.validate().is_err());
 }

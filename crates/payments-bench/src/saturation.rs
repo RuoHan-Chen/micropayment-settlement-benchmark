@@ -5,8 +5,10 @@ use crate::config::Limits;
 use crate::environment::Environment;
 use crate::finite::process_cpu_seconds;
 use crate::watchdog::Watchdog;
+use payments_commonware::BajillionPartial;
 use payments_core::strategy::{self, Strategy};
 use payments_core::{Decision, Payment, ReferenceLedger, Scenario, TraceGenerator};
+use payments_gateway_model::GatewayModel;
 use rand::seq::SliceRandom;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -43,6 +45,15 @@ pub struct SaturationConfig {
     /// Supplies the seed, accounts and workload. Its payment count is replaced by the stream
     /// length the search needs.
     pub scenario: PathBuf,
+    /// Run the three baseline strategies.
+    #[serde(default = "enabled")]
+    pub baselines: bool,
+    /// Also run the partial Bajillion adapter (partial native-guarantee, no QMDB).
+    #[serde(default)]
+    pub bajillion: bool,
+    /// Also run the local model of Circle Gateway's mechanism. It is not Circle Gateway.
+    #[serde(default)]
+    pub gateway_model: bool,
     pub batch_size: usize,
     pub p99_limit_ms: f64,
     pub queue_sample_interval_ms: u64,
@@ -67,7 +78,36 @@ pub struct SaturationConfig {
     pub limits: Limits,
 }
 
+fn enabled() -> bool {
+    true
+}
+
 impl SaturationConfig {
+    /// The strategies this configuration selects, built over the whole stream.
+    pub fn strategies(&self, stream: &Stream) -> Vec<Box<dyn Strategy>> {
+        let mut strategies = if self.baselines {
+            strategy::all(&stream.scenario)
+        } else {
+            Vec::new()
+        };
+        if self.gateway_model {
+            strategies.push(Box::new(GatewayModel::new(
+                &stream.scenario,
+                &stream.payments,
+                &stream.decisions,
+            )));
+        }
+        if self.bajillion {
+            strategies.push(Box::new(BajillionPartial::new(
+                &stream.scenario,
+                &stream.payments,
+                &stream.decisions,
+                self.batch_size,
+            )));
+        }
+        strategies
+    }
+
     pub fn load(path: &Path) -> Result<Self, Box<dyn Error>> {
         let config: Self = toml::from_str(&std::fs::read_to_string(path)?)?;
         config.validate()?;
@@ -658,6 +698,9 @@ mod tests {
 
     fn config() -> SaturationConfig {
         SaturationConfig {
+            baselines: true,
+            bajillion: true,
+            gateway_model: true,
             name: "test".to_string(),
             scenario: PathBuf::new(),
             batch_size: 50,
@@ -712,7 +755,7 @@ mod tests {
             environment: &environment,
             watchdog: &watchdog,
         };
-        for strategy in strategy::all(&stream.scenario).iter_mut() {
+        for strategy in config.strategies(&stream).iter_mut() {
             let light = (calibrated_rate / 20.0).floor();
             let (record, samples) =
                 search.point(strategy.as_mut(), PhaseKind::Confirmed, light, 0, 0);

@@ -41,6 +41,15 @@ fn uniform_trace_matches_reference() {
 }
 
 #[test]
+fn hot_recipient_trace_matches_reference() {
+    let workload = Workload::HotRecipient {
+        recipients: 5,
+        hot_share_ppm: 800_000,
+    };
+    replay_matches(&scenario(workload, 2_000), 100);
+}
+
+#[test]
 fn repeated_pair_trace_matches_reference() {
     let mut scenario = scenario(Workload::RepeatedPairs { pairs: 20 }, 2_000);
     scenario.initial_balance = 10_000_000;
