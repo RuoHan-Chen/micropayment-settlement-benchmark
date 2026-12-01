@@ -24,4 +24,4 @@ List exact commands and results.
 
 ## Performance Claims
 
-State whether results are local M4 measurements, cloud/CI smoke results, or modeled projections. Do not combine them.
+State whether results are Linux cloud-agent VM measurements (the study's benchmark machine), local M4 measurements, or modeled projections. Do not combine them.

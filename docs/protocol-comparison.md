@@ -1,6 +1,6 @@
 # Measured Protocol Comparison: Bajillion, a Circle-style Model and TigerBeetle
 
-Everything here was measured on one shared Linux VM (Intel Xeon, 8 logical CPUs, 31 GiB RAM, Ubuntu 22.04). These are smoke results, not Apple M4 headline results. Raw data: `results/linux-smoke/m5-protocols` and `results/linux-smoke/external`. Summary table and figures: `report/linux-smoke/protocols`.
+Everything here was measured on one shared Linux VM (Intel Xeon, 8 logical CPUs, 31 GiB RAM, Ubuntu 22.04). By the owner's decision these are the study's results; no Apple M4 rerun is required. Raw data: `results/linux-smoke/m5-protocols` and `results/linux-smoke/external`. Summary table and figures: `report/linux-smoke/protocols`.
 
 The numbers below are **not one ranking**. Each system does different work per operation, is timed over a different boundary and guarantees different things. Read every number with its unit and its row in the guarantee table.
 
@@ -122,7 +122,7 @@ Published claims not reproduced here: Circle states "hundreds of milliseconds" t
 
 ## Limits
 
-- Linux VM, shared disk and CPUs. Nothing here is an M4 headline number.
+- Linux VM, shared disk and CPUs. Nothing here is an M4 number.
 - Three timer boundaries: our finite traces (submit, close, apply), Criterion phase medians, and TigerBeetle's client-side load. They are not interchangeable.
 - The Circle-style model's settlement payload and enclave step are assumptions. The first build used the pure-Rust `k256` library and completed about 3,400 payments/s; with libsecp256k1 it completes about 15,700. The model's rate is a property of the library as much as of the mechanism.
 - No network, no chain and no consensus rounds are included for any system. Nothing here supports a claim about Base or about millions of TPS.
@@ -139,4 +139,4 @@ scripts/run_commonware_legacy.sh /path/to/monorepo-at-dd6d60c results/linux-smok
 python3 scripts/plot_protocols.py results/linux-smoke report/linux-smoke/protocols
 ```
 
-On the M4, run the first three commands only. The plot script also needs the Commonware logs, so copy them from the Linux run and keep them labeled as Linux results.
+An M4 rerun is optional. On the M4, run the first three commands only. The plot script also needs the Commonware logs, so copy them from the Linux run and keep them labeled as Linux results.

@@ -22,8 +22,7 @@ Read these files in order:
 
 ## Ground Rules
 
-- The Apple M4 with 24 GB RAM is the authoritative benchmark machine.
-- Cloud-agent and CI results are correctness and portability evidence, not headline performance results.
+- The Linux cloud-agent VM is the benchmark machine (owner decision, 2026-11-29). An Apple M4 rerun is optional; if run, it stays capped at 4 workers.
 - No paid cloud service, public-service stress test, mainnet funds, or real credentials are required.
 - Every increment stops at its completion gate and is reviewed before the next begins.
 

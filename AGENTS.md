@@ -32,8 +32,8 @@ The design is the architectural source of truth. `PROGRESS.md` identifies the on
 
 ## Benchmark Integrity
 
-- Headline performance measurements must come from the documented Apple M4 with 24 GB RAM.
-- Linux cloud-agent and CI measurements are smoke, correctness, or portability results only.
+- The study's measurements come from the Linux cloud-agent VM (owner decision, 2026-11-29); an Apple M4 rerun is optional and not required for any claim.
+- State the machine (shared VM, 8 logical CPUs) and its limits beside every reported number. Keep any M4 results in `results/m4`, never mixed with the VM's.
 - Use identical seeds for paired strategy comparisons.
 - Do not call finite-trace completion throughput sustainable TPS.
 - Label normalized-mechanism and native-guarantee results separately.
@@ -68,7 +68,7 @@ Bounded harness smoke run, also part of the gate:
 cargo run --release -p payments-bench --bin finite -- bench/smoke.toml /tmp/payments-smoke
 ```
 
-Finite-trace results and plots (`<machine>` is `linux-smoke` or `m4`; the plot script needs matplotlib):
+Finite-trace results and plots (`<machine>` is `linux-smoke`, the Linux VM's result directory, or `m4`; the plot script needs matplotlib):
 
 ```sh
 cargo run --release -p payments-bench --bin finite -- bench/m1-core.toml results/<machine>/m1-core

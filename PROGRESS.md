@@ -5,9 +5,23 @@
 - Design: approved, reviewed through three adversarial rounds, final review score 9/10.
 - Repository setup: complete locally.
 - Implementation: Stages 00 through 08 complete.
-- Authoritative benchmark machine: Apple M4, 24 GB RAM, macOS.
+- Benchmark machine: the Linux cloud-agent VM (shared, Intel Xeon, 8 logical CPUs, 31 GiB RAM), by owner decision on 2026-11-29. An Apple M4 rerun is optional.
 
 ## Active Increment
+
+**Scope change: Linux VM results are the study's results (owner decision, 2026-11-29)**
+
+Status: Complete, pending PR review.
+
+The owner dropped the requirement that headline measurements come from the Apple M4: "no need to run on m4, linux or whatever env you ran is good enough". Changed: the design (dated note plus the four superseded statements), `AGENTS.md`, `README.md`, the PR template, the reports' status lines and two figure titles. Not changed: any measurement, FR6, FR14, the comparison-layer labels, the 4-worker cap on the M4, the safety budget. The directory name `results/linux-smoke` is kept to avoid rewriting every claim-map path.
+
+What the change does not fix: no sustainable rate passes FR6; saturation runs show stalls from the shared VM; comparisons use five repetitions, not the ten FR14 targets; `bajillion-partial` and `gateway-model` are not like for like with the baselines. Older entries below that call results "smoke evidence" or recommend M4 reruns predate this decision.
+
+Commands: `python3 scripts/plot_class.py results/linux-smoke report/linux-smoke/class`; the verification gate.
+
+Recommended next increment: owner decision on the FR6 queue rule.
+
+## Previous Increment (missing runs)
 
 **Missing runs: hot-recipient workload and saturation of the non-baseline strategies (requested by the owner; not a plan stage)**
 
@@ -46,7 +60,7 @@ python3 scripts/build_report.py results/linux-smoke report/linux-smoke
 
 Recommended next increment: rerun everything on the M4; decide whether to revise FR6's queue rule, since a flat queue fails it as written.
 
-## Previous Increment
+## Previous Increment (review corrections)
 
 **Review corrections (requested by the owner's reviewer; not a plan stage)**
 
