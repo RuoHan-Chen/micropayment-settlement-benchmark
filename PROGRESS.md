@@ -12,7 +12,7 @@
 
 **Operator Phase 4, PR 9: hot-payer workload and E5 metrics**
 
-Status: Implementation complete; local verification and clean-tree harness smokes in progress on `devin/operator-pr9-hot-payer`. The six owner-authored E5 scenario/config files were committed unchanged as `7ca6a1a`.
+Status: Implementation and local verification complete on `devin/operator-pr9-hot-payer`; implementation commit `437eebb`. The six owner-authored E5 scenario/config files were committed unchanged as `7ca6a1a`.
 
 Scope: add `Workload::HotPayer` with matching validation and deterministic generation, test hot-payer ledger/replay invariants and share, expose per-lane submission counts and processing time in `EngineReport` and engine records, and validate the three E5 configs. Existing workloads must retain byte-identical traces. No E5 engine experiment is authorized in this increment.
 
@@ -28,18 +28,28 @@ cargo run --release -p payments-core --bin smoke -- scenarios/smoke.toml  # 96 a
 cargo run --release -p payments-core --bin smoke -- scenarios/m0-uniform-10k.toml  # 9,908 accepted, 92 rejected; invariants passed
 cargo run --release -p payments-core --bin replay -- scenarios/m0-uniform-10k.toml --batch-size 100  # all 3 strategies matched
 cargo run --release -p payments-core --bin replay -- scenarios/m0-repeated-pairs-10k.toml --batch-size 100  # all 3 strategies matched
+cargo run --release -p payments-bench --bin finite -- bench/smoke.toml /tmp/pr9-finite-smoke  # 3/3 records valid
+cargo run --release -p payments-bench --bin engine -- bench/engine-smoke.toml /tmp/pr9-engine-smoke  # 4/4 records valid
 cargo run --release -p payments-core --bin smoke -- scenarios/e5-hot-payer-50-400k-deferred.toml  # 396,018 accepted, 3,982 rejected; invariants passed
 python3 scripts/build_report.py results/linux-smoke /tmp/pr9-report-out  # 574 claims written
 ```
+
+The release finite and engine smokes ran on the shared Linux VM (8 logical
+CPUs, 31.3 GiB RAM) after commit `437eebb` with a clean worktree. The engine
+smoke per-lane submissions were: closed L=2/V=1 `[4972, 5028]`, closed
+L=2/V=0 `[4972, 5028]`, open L=1/V=0 `[800]`, and closed L=1/V=0 `[10000]`.
+For the first record, `lane_busy_seconds` was `[0.265989796, 0.249854058]`,
+`lane_busy_fraction` was `[0.9628067806495054, 0.9044000365156669]`, and
+`wall_seconds` was `0.27626498`; all three fields were present in CSV.
+These are bounded correctness smokes, not performance claims. The 400K E5
+scenario was run only through the core ledger smoke, not the engine.
 
 The first workspace run exposed the zero-payment replay property failure; the
 same minimized case was reproduced on `origin/main` at `09c3506`, so it
 predates PR 9. The generated Proptest regression file was removed rather than
 committed. A subsequent workspace run hit the timing-sensitive saturation
 test once; it passed in isolation and in the final full-workspace run (105
-tests passed). No test was changed to suppress either failure. Release finite
-and engine harness smokes remain pending until after the implementation commit
-so their records are produced from a clean worktree.
+tests passed). No test was changed to suppress either failure.
 
 Recommended next increment: after the PR 9 implementation gate, run the E5 experiment and analyze the results under a separate owner handoff.
 
