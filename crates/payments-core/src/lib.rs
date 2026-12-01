@@ -20,4 +20,6 @@ pub use trace::{verifying_keys, Payment, TraceHeader};
 #[cfg(test)]
 mod strategy_tests;
 #[cfg(test)]
+mod spend_tests;
+#[cfg(test)]
 mod tests;
