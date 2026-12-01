@@ -291,6 +291,80 @@
       }
     }
   },
+  "E5": {
+    "confirmed": false,
+    "shares": {
+      "10%": {
+        "L4": {
+          "busiest_lane_busy_fraction": 0.9660300877789234,
+          "busiest_lane_share": 0.32473,
+          "measured_over_predicted": 0.8449050176286022,
+          "other_lanes_busy_fraction": 0.5648873954723572,
+          "predicted_rate": 51604.73891377056,
+          "runs": 5
+        },
+        "L6": {
+          "busiest_lane_busy_fraction": 0.9675818265070637,
+          "busiest_lane_share": 0.2498625,
+          "measured_over_predicted": 0.8089025222212072,
+          "other_lanes_busy_fraction": 0.47044816231416914,
+          "predicted_rate": 67067.31449284594,
+          "runs": 5
+        },
+        "median_rate": {
+          "1": 16757.606867468716,
+          "4": 43601.10284165873,
+          "6": 54250.919851866
+        }
+      },
+      "25%": {
+        "L4": {
+          "busiest_lane_busy_fraction": 0.9784546336122589,
+          "busiest_lane_share": 0.43695,
+          "measured_over_predicted": 0.7240112593729312,
+          "other_lanes_busy_fraction": 0.2324741050333666,
+          "predicted_rate": 28484.906081983936,
+          "runs": 5
+        },
+        "L6": {
+          "busiest_lane_busy_fraction": 0.9807620893150928,
+          "busiest_lane_share": 0.374055,
+          "measured_over_predicted": 0.6710974108357151,
+          "other_lanes_busy_fraction": 0.17246798076519823,
+          "predicted_rate": 33274.464216553395,
+          "runs": 5
+        },
+        "median_rate": {
+          "1": 12446.479712522882,
+          "4": 20623.392725536858,
+          "6": 22330.406782674632
+        }
+      },
+      "50%": {
+        "L4": {
+          "busiest_lane_busy_fraction": 0.987488952121692,
+          "busiest_lane_share": 0.6237075,
+          "measured_over_predicted": 0.7112157825349351,
+          "other_lanes_busy_fraction": 0.06484247621257881,
+          "predicted_rate": 11212.410642218096,
+          "runs": 5
+        },
+        "L6": {
+          "busiest_lane_busy_fraction": 0.9879254004618656,
+          "busiest_lane_share": 0.5827025,
+          "measured_over_predicted": 0.6850789164697376,
+          "other_lanes_busy_fraction": 0.04463363216677387,
+          "predicted_rate": 12001.432310023112,
+          "runs": 5
+        },
+        "median_rate": {
+          "1": 6993.264610631242,
+          "4": 7974.443409008177,
+          "6": 8221.928243035534
+        }
+      }
+    }
+  },
   "E8": {
     "label": "projection, not a measurement",
     "lane_cores_for_1m_per_second": 56.583276548354114,

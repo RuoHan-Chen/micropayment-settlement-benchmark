@@ -51,7 +51,50 @@ committed. A subsequent workspace run hit the timing-sensitive saturation
 test once; it passed in isolation and in the final full-workspace run (105
 tests passed). No test was changed to suppress either failure.
 
-Recommended next increment: after the PR 9 implementation gate, run the E5 experiment and analyze the results under a separate owner handoff.
+Recommended next increment: owner review of the completed PR 9 E5 experiment
+and analysis.
+
+### PR 9 E5 run and analysis
+
+Status: Complete on `devin/operator-pr9-hot-payer`. The E5-50 cap is 120 s,
+the existing engine validation maximum; no harness bound or measurement
+window changed. The 10% and 25% runs were recorded at `5cfcb23`; E5-50 ran
+cleanly at `534a0b1`. Raw records are in commit `61aabde`.
+
+Commands (run serially on the shared Linux cloud VM, Intel Xeon, 8 logical
+CPUs, 31 GiB RAM; logs are under `/home/ubuntu/pr9-logs/`):
+
+```sh
+cargo run --release -p payments-bench --bin engine -- bench/e5-hot-payer-10.toml results/linux-smoke/operator/e5-hot-payer-10  # 15/15 valid; 1,024.21 s command wall
+cargo run --release -p payments-bench --bin engine -- bench/e5-hot-payer-25.toml results/linux-smoke/operator/e5-hot-payer-25  # 15/15 valid; 1,339.05 s command wall
+cargo run --release -p payments-bench --bin engine -- bench/e5-hot-payer-50.toml results/linux-smoke/operator/e5-hot-payer-50  # 15/15 valid; 2,270.82 s command wall
+python3 scripts/analyze_operator.py results/linux-smoke/operator results/linux-smoke/operator/analysis  # wrote summary.json and E5 figure
+```
+
+All 45 records are valid, `dirty_worktree=false`, have no limit reason, and
+match balances and decisions. Per-record `wall_seconds` min/median/max and
+maximum `peak_rss_bytes`:
+
+| Share | `wall_seconds` min / median / max | Peak RSS |
+|---|---|---:|
+| E5-10 | 6.972605619 / 9.083050065 / 25.226502633 | 1,037,316,096 bytes |
+| E5-25 | 17.068231436 / 19.201108434 / 39.534270383 | 979,464,192 bytes |
+| E5-50 | 47.504256174 / 49.660895399 / 59.315412790 | 875,245,568 bytes |
+
+The E5-50 watchdog also observed peak process-group RSS of 875,245,568 bytes
+and zero swap growth. No raw result file exceeded 20 MiB. The analysis script
+was copied unchanged from `/home/ubuntu/pr7-e4/analyze_operator_pr9.py`;
+`summary.json` reports `"E5": { "confirmed": false, ... }`.
+
+Deviation: the original 60 s E5-50 attempt stopped at
+`warmup 0 hit limit: time_limit` (log
+`/home/ubuntu/pr9-logs/e5-hot-payer-50-60s.log`). A temporary 300 s config was
+rejected before execution because the engine validation maximum is 120 s; no
+harness change was made. The owner then authorized 120 s, and the run above
+passed. Initial E5-10/25 runs had dirty metadata because their result
+directories were untracked; they were replaced by the clean runs above and
+their logs retained with the `-unclean` suffix. The local result exclusions
+were removed before staging the raw records.
 
 ### Operator Phase 3, PR 8: write-up
 
@@ -563,4 +606,5 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
 
 ## Recommended Next Increment
 
-Owner review of Phase 3; then Operator Phase 4, PR 9: hot-payer workload and E5.
+Owner review of the completed PR 9 E5 results; then the next owner-authorized
+operator increment.

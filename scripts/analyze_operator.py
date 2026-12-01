@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Analyze operator PR 7 experiments (E1-E4, E8-E10) from raw records.
+"""Analyze operator experiments (E1-E5, E8-E10) from raw records.
 
 usage: analyze_operator.py <operator-results-directory> <output-directory>
 
@@ -323,6 +323,59 @@ def e10(root, output, summary):
         plt.close(figure)
 
 
+def e5(root, output, summary):
+    """Hot payer: measured rate vs rate(L=1) / busiest lane share, and per-lane busy fractions."""
+    result = {}
+    for share in (10, 25, 50):
+        records = valid(load(root / f"e5-hot-payer-{share}" / "records.jsonl"))
+        if not records:
+            continue
+        rate = {l: median(r["accepted_per_second"] for r in records if r["lanes"] == l)
+                for l in sorted({r["lanes"] for r in records})}
+        entry = {"median_rate": rate}
+        for lanes in (4, 6):
+            rows = [r for r in records if r["lanes"] == lanes]
+            if not rows or 1 not in rate:
+                continue
+            busiest_share = median(max(r["lane_payments"]) / sum(r["lane_payments"]) for r in rows)
+            busiest_busy, others_busy = [], []
+            for r in rows:
+                hot = r["lane_payments"].index(max(r["lane_payments"]))
+                busiest_busy.append(r["lane_busy_fraction"][hot])
+                others_busy.append(median(f for i, f in enumerate(r["lane_busy_fraction"]) if i != hot))
+            predicted = rate[1] / busiest_share
+            entry[f"L{lanes}"] = {
+                "runs": len(rows), "busiest_lane_share": busiest_share, "predicted_rate": predicted,
+                "measured_over_predicted": rate[lanes] / predicted,
+                "busiest_lane_busy_fraction": median(busiest_busy),
+                "other_lanes_busy_fraction": median(others_busy)}
+        result[f"{share}%"] = entry
+    checks = [v for entry in result.values() for k, v in entry.items() if k.startswith("L")]
+    summary["E5"] = {"shares": result, "confirmed": bool(checks) and all(
+        0.85 <= c["measured_over_predicted"] <= 1.15 and c["busiest_lane_busy_fraction"] >= 0.8
+        and c["other_lanes_busy_fraction"] < c["busiest_lane_busy_fraction"] for c in checks)}
+    if result:
+        figure, axis = plt.subplots(figsize=(7, 4))
+        labels, measured, predicted = [], [], []
+        for share, entry in result.items():
+            for lanes in (1, 4, 6):
+                if lanes in entry["median_rate"]:
+                    labels.append(f"{share}\nL={lanes}")
+                    measured.append(entry["median_rate"][lanes])
+                    predicted.append(entry[f"L{lanes}"]["predicted_rate"] if f"L{lanes}" in entry else entry["median_rate"][1])
+        xs = range(len(labels))
+        axis.bar([x - 0.2 for x in xs], measured, width=0.4, label="measured (median)")
+        axis.bar([x + 0.2 for x in xs], predicted, width=0.4, label="predicted: rate(L=1) / busiest share")
+        axis.set_xticks(list(xs))
+        axis.set_xticklabels(labels, fontsize=7)
+        axis.set_ylabel("accepted payments/s (finite completion)")
+        axis.set_title(f"E5 hot payer, closed loop ({MACHINE})", fontsize=9)
+        axis.legend(fontsize=7)
+        figure.tight_layout()
+        figure.savefig(output / "e5-hot-payer.png", dpi=150)
+        plt.close(figure)
+
+
 def e8(root, summary, scaling):
     uniform = scaling.get("uniform")
     if not uniform or 4 not in uniform["median_rate"]:
@@ -358,6 +411,7 @@ def main():
     scaling = e2(root, output, summary, baseline)
     e3(root, output, summary)
     e4(root, output, summary)
+    e5(root, output, summary)
     e8(root, summary, scaling)
     e9(root, output, summary)
     e10(root, output, summary)
