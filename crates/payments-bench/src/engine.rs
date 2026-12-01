@@ -480,6 +480,8 @@ pub struct EngineRecord {
     pub wall_seconds: f64,
     pub accepted_per_second: f64,
     pub throughput_kind: &'static str,
+    pub settled_elapsed_seconds: Option<f64>,
+    pub settled_throughput: Option<f64>,
     pub latency_p50_ms: Option<f64>,
     pub latency_p95_ms: Option<f64>,
     pub latency_p99_ms: Option<f64>,
@@ -1252,6 +1254,9 @@ fn build_record(context: RecordContext<'_>, output: DriverOutput) -> EngineRecor
             0.0
         },
         throughput_kind: "finite_completion",
+        settled_elapsed_seconds: (driver == DriverKind::Closed).then_some(output.execution_seconds),
+        settled_throughput: (driver == DriverKind::Closed && output.execution_seconds > 0.0)
+            .then_some(accepted as f64 / output.execution_seconds),
         latency_p50_ms: percentile_ms(&latencies, 0.50),
         latency_p95_ms: percentile_ms(&latencies, 0.95),
         latency_p99_ms: percentile_ms(&latencies, 0.99),
