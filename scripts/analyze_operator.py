@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Analyze operator experiments (E1-E5, E8-E10) from raw records.
+"""Analyze operator experiments (E1-E5, E8-E10, and the E4 rerun) from raw records.
 
 usage: analyze_operator.py <operator-results-directory> <output-directory>
 
-Definitions follow docs/evidence/operator/pr7-predictions.md, committed before the runs.
+Definitions follow docs/evidence/operator/pr7-predictions.md, pr9-predictions.md and e4r-predictions.md,
+committed before the runs.
 Only valid records count. An undefined (censored) p99 counts as infinitely slow. Medians are over measured repetitions; ratio intervals are paired
 bootstrap intervals (pairs by repetition index, 10,000 resamples, seed 7).
 Machine: shared Linux cloud-agent VM, 8 logical CPUs. Closed-loop rates are finite-trace
@@ -246,6 +247,111 @@ def e4(root, output, summary):
     plt.close(figure)
     summary["E4"] = result
 
+def percentile(values, q):
+    """Nearest-rank percentile."""
+    values = sorted(values)
+    if not values:
+        return None
+    return values[max(0, min(len(values) - 1, int(-(-q * len(values) // 1)) - 1))]
+
+
+def e4r_run_metrics(record):
+    """Derived per-run metrics, defined in docs/evidence/operator/e4r-predictions.md."""
+    waits = record.get("lane_backpressure_wait_seconds") or [0.0]
+    handoffs = record.get("epoch_handoff_ms") or []
+    credits = record.get("epoch_credits_ms") or []
+    epochs = min((len(lane) for lane in handoffs), default=0)
+    skews, lags = [], []
+    for epoch in range(epochs):
+        times = [lane[epoch] for lane in handoffs]
+        latest = max(times)
+        skews.append(latest - statistics.median(times))
+        if epoch < len(credits):
+            lags.append(credits[epoch] - latest)
+    return {"wait_fraction": max(waits) / record["wall_seconds"],
+            "lane_skew_p99_ms": percentile(skews, 0.99),
+            "settlement_lag_p99_ms": percentile(lags, 0.99)}
+
+
+def e4r_class(metrics):
+    if metrics["wait_fraction"] >= 0.01:
+        return "W"
+    if metrics["lane_skew_p99_ms"] is not None and metrics["lane_skew_p99_ms"] > 10.0:
+        return "S"
+    return "N"
+
+
+def e4r(root, output, summary):
+    result, plotted, failing = {}, {}, []
+    for lanes in (4, 6):
+        records = [r for r in (load(root / f"e4r-latency-L{lanes}" / "records.jsonl") or [])
+                   if r.get("repetition") is not None and not r.get("warmup")]
+        if not records:
+            continue
+        points = {}
+        for rate in sorted({r["offered_rate"] for r in records}):
+            rows = sorted((r for r in records if r["offered_rate"] == rate), key=lambda r: r["repetition"])
+            runs = []
+            for r in rows:
+                m = e4r_run_metrics(r)
+                passed = amendment_pass(r)
+                cls = None if r.get("pass_p99") and r.get("valid") else e4r_class(m)
+                if cls is not None:
+                    failing.append((lanes, rate, cls))
+                runs.append({"repetition": r["repetition"], "order_index": r["order_index"], "pass": passed,
+                             "p99_ms": r.get("latency_p99_ms"), "backpressure_events": r["backpressure_events"],
+                             "p99_class": cls, **m})
+            passes = sum(run["pass"] for run in runs)
+            points[rate] = {"runs": len(runs), "passes": passes, "sustainable": passes >= 4,
+                            "median_p99_ms": median(p99_or_inf(r) for r in rows), "detail": runs}
+        sustainable = [rate for rate, point in points.items() if point["sustainable"]]
+        result[f"L{lanes}"] = {"points": points, "highest_sustainable_rate": max(sustainable, default=None)}
+        plotted[f"L={lanes}"] = {rate: point["median_p99_ms"] for rate, point in points.items()}
+    if not result:
+        return
+    predictions = {}
+    if "L4" in result:
+        pts = result["L4"]["points"]
+        rates = sorted(pts)
+        predictions["R1"] = not any(pts[hi]["passes"] >= 4 and pts[lo]["passes"] <= 1
+                                    for i, hi in enumerate(rates) for lo in rates[:i])
+    passing = [run for entry in result.values() for p in entry["points"].values() for run in p["detail"] if run["pass"]]
+    predictions["R2"] = all(run["wait_fraction"] < 0.01 for run in passing)
+    high = [cls for _, rate, cls in failing if rate >= 49_000]
+    predictions["R3"] = (sum(c == "W" for c in high) >= 0.6 * len(high)) if high else None
+    low = [cls for _, rate, cls in failing if rate <= 35_000]
+    predictions["R4"] = (sum(c == "N" for c in low) > len(low) / 2) if low else True
+    if "L4" in result and "L6" in result and 42_000.0 in result["L4"]["points"] and 42_000.0 in result["L6"]["points"]:
+        predictions["R5"] = result["L6"]["points"][42_000.0]["passes"] >= result["L4"]["points"][42_000.0]["passes"]
+    counts = defaultdict(lambda: {"W": 0, "S": 0, "N": 0})
+    for lanes, rate, cls in failing:
+        counts[f"L{lanes} {int(rate)}"][cls] += 1
+    summary["E4r"] = {"lanes": result, "predictions": predictions, "p99_failure_classes": dict(counts)}
+
+    figure, axes = plt.subplots(1, 2, figsize=(11, 4))
+    plot_p99_series(axes[0], plotted)
+    axes[0].axhline(10.0, color="red", linewidth=0.8, label="10 ms limit")
+    axes[0].set_yscale("log")
+    axes[0].set_xlabel("offered payments/s")
+    axes[0].set_ylabel("approval p99 (ms, median of 5)")
+    axes[0].set_title(f"E4 rerun, shuffled order ({MACHINE})", fontsize=9)
+    axes[0].legend(fontsize=7)
+    for name, entry in result.items():
+        runs = [(rate, run) for rate, p in entry["points"].items() for run in p["detail"]]
+        axes[1].scatter([r for r, run in runs if run["pass"]], [max(run["wait_fraction"], 1e-5) for _, run in runs if run["pass"]],
+                        marker="o", label=f"{name} pass")
+        axes[1].scatter([r for r, run in runs if not run["pass"]], [max(run["wait_fraction"], 1e-5) for _, run in runs if not run["pass"]],
+                        marker="x", label=f"{name} fail")
+    axes[1].axhline(0.01, color="red", linewidth=0.8, label="W threshold (1%)")
+    axes[1].set_yscale("log")
+    axes[1].set_xlabel("offered payments/s")
+    axes[1].set_ylabel("busiest lane wait / wall time (floored at 1e-5)")
+    axes[1].set_title("Time lanes spent waiting for credits", fontsize=9)
+    axes[1].legend(fontsize=7)
+    figure.tight_layout()
+    figure.savefig(output / "e4r-shuffled.png", dpi=150)
+    plt.close(figure)
+
 
 def parse_perf(path):
     rows = []
@@ -414,6 +520,7 @@ def main():
     scaling = e2(root, output, summary, baseline)
     e3(root, output, summary)
     e4(root, output, summary)
+    e4r(root, output, summary)
     e5(root, output, summary)
     e8(root, summary, scaling)
     e9(root, output, summary)

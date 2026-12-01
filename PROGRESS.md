@@ -666,3 +666,7 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
 
 Owner analysis and review of the E4r raw records; then the next
 owner-authorized operator increment.
+- Analysis: `python3 scripts/analyze_operator.py results/linux-smoke/operator results/linux-smoke/operator/analysis` adds the `E4r` block and `e4r-shuffled.png`; all other `summary.json` blocks are unchanged. Results note: `docs/evidence/operator/e4r-latency.md`.
+- Results: R1, R2, R3 and R5 confirmed; R4 refuted. Highest sustainable rate is 21,000/s at L=4 (PR 7's 42,000/s did not reproduce: 1/5) and 52,000/s at L=6 (42,000/s also 4/5; 31,000/s only 2/5). Low-rate failures are mostly a slow lane (skew p99 17–30 ms) with no credit waiting, the late lane varying; this is attributed by inference to per-thread stalls on the shared VM.
+- Risks: the slow-lane cause is not measured; per-run VM steal time is not recorded. `docs/operator-report.md` E4 text (PR #31) still reflects PR 7's runs and needs an update once both PRs merge.
+- Recommended next increment: owner review, then PR 10 (E6 and E7).
