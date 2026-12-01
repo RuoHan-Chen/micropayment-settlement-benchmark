@@ -13,7 +13,7 @@ Figure: `results/linux-smoke/operator/analysis/e2-scaling.png`.
 
 | Prediction | Uniform | Repeated pairs | Verdict |
 |---|---|---|---|
-| (a) L=1 within 10% of E1 operator-only | 0.874× [0.781, 0.986] | 0.879× [0.798, 1.000] | **Refuted** (12–13% slower) |
+| (a) L=1 within 10% of E1 operator-only | 0.874× [0.781, 0.986] | 0.879× [0.798, 1.000] | **Probably slower** (12–13%); both intervals overlap the ±10% band, so not cleanly refuted |
 | (b) L=4 ≥ 3× L=1 | 3.86× [3.01, 4.47] | 3.55× [3.48, 4.04] | **Confirmed** |
 | (c) closed-loop p99 at L=4 ≤ 2× L=1 | 1.10× [0.53, 1.32] | 1.10× [0.97, 1.14] | **Confirmed** |
 

@@ -10,9 +10,13 @@
 
 ## Active Increment
 
+**Operator report corrections (requested by the owner's reviewer after Phase 3; not a plan increment)**
+
+Docs only; no measured numbers change. `docs/operator-report.md`, `docs/evidence/operator/e2-scaling.md` and `e4-latency.md` now: label E2 rates as approval only and lead with E10's end-to-end 50,142/s at (3, 3), 4.0× E1's 12,547/s with validator using six threads; state no stable sustainable rate at L=4 (21,000/s 2/5, 35,000/s 0/5, 42,000/s 5/5, ascending order); call E2a probably slower rather than refuted (intervals overlap ±10%); limit E10's support to (4, 2); mark closed-loop p99 as queue wait, not latency; add a talk order. Verification: every changed number checked against `results/linux-smoke/operator/analysis/summary.json` and the raw E2/E4/E10 records. Next: a shuffled-order E4 rerun (owner-approved) after PR 9's E5 runs.
+
 **Operator Phase 3, PR 8: write-up**
 
-Status: Complete, pending owner review (stacked on PR 7, #29). Phase 3 complete; stop for the owner's Phase 3 review before Phase 4.
+Status: Merged (#30) after the owner's Phase 3 review.
 
 Scope: new `docs/operator-report.md`, the class-facing summary of PR 7: findings E1–E4 and E8–E10 with figures, a predictions scorecard, trade-offs, caveats, and status-report material following the design's mapping table. Every number is copied from `results/linux-smoke/operator/analysis/summary.json` or the PR 7 results notes. Existing reports (`docs/report.md`, `docs/class-report.md`, `docs/protocol-comparison.md`, `docs/review.md`) are untouched. No code, record or figure changed.
 
@@ -22,7 +26,7 @@ Recommended next increment: owner review of Phase 3 (PRs #29 and this one); then
 
 ### Operator Phase 3, PR 7: experiments
 
-Status: Complete, pending owner review. Stop at the gate; PR 8 (write-up) is pre-authorized by the owner ("do 7&8").
+Status: Merged (#29).
 
 Scope: predictions committed first (`docs/evidence/operator/pr7-predictions.md`, commits `112daea` and `3d840de`, before any run), then E1, E2, E3, E4, E9, E10 runs and the E8 projection, one analysis script, figures and one results note per experiment (`docs/evidence/operator/e*.md`). Harness additions: saturation `fixed_rates`, perf FIFO control around the closed-loop timed region (`scripts/profile_engine.sh`), engine-only 120 s run cap. No existing report, record or figure was rewritten.
 
@@ -47,11 +51,11 @@ Results (medians; closed-loop rates are finite-trace completion, not sustainable
 | # | Verdict | Key numbers |
 |---|---|---|
 | E1 | Close to prediction | Old adapter operator-only 20,980/s uniform, 21,927/s repeated pairs; with validator 12,547/s and 20,385/s |
-| E2 | (a) refuted, (b) and (c) confirmed | Uniform 18,336 → 37,344 → 70,692 → 105,427/s at L = 1, 2, 4, 6 (3.86× at L=4); repeated pairs 3.55× at L=4; L=1 is 0.87× E1; p99 L4/L1 1.10× |
+| E2 | (a) probably slower (interval overlaps the ±10% band), (b) and (c) confirmed; rates are approval only | Uniform 18,336 → 37,344 → 70,692 → 105,427/s at L = 1, 2, 4, 6 (3.86× at L=4); repeated pairs 3.55× at L=4; L=1 is 0.87× E1; p99 L4/L1 1.10× |
 | E3 | Confirmed at 2,000–8,000/s, refuted at 12,000/s | Inline close p99 32–34 ms; engine 0.3–2.4 ms up to 8,000/s, ~70 ms at 12,000/s |
-| E4 | Confirmed | Highest sustainable grid rate 42,000/s at L=4, 31,000/s at L=6; failures follow settlement backpressure |
+| E4 | Not shown at L=4; shown at L=6 | L=4 is non-monotonic (21,000/s 2/5, 35,000/s 0/5, 42,000/s 5/5), so no stable rate is claimed; L=6 passes 4/5 at 31,000/s; failures follow settlement backpressure (corrected after review) |
 | E9 | Confirmed | Signature work 86.2% (L=1) and 90.7% (L=4); largest shared symbol `malloc` 0.32% |
-| E10 | Confirmed by the test; only (4, 2) is validator-limited | (4, 2): 72,976/s approval, 58,562/s through the final close, 70 closes backlog |
+| E10 | Supported only at (4, 2); (2, 2) and (3, 3) are lane-limited and do not test the cap | (4, 2): 72,976/s approval, 58,562/s through the final close, 70 closes backlog |
 | E8 | Projection | ≈ 57 lane cores, or ≈ 97 cores of total process CPU, for 1M approvals/s |
 
 Deviations: 400,000-payment traces instead of 1M, to fit the harness time limit (recorded before any run); the engine run cap raised to 120 s for E4, because deferred validation runs inside shutdown (E4 L4's first attempt stopped in warmup at 60 s with no records); E4 rates ran in ascending order within each repetition; the old adapter uses `Immediate` while the engine uses `DeferredTwoEpochs` (identical decisions on every compared trace).
