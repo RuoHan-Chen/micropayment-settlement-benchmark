@@ -1613,7 +1613,7 @@ pub fn run_bench(
     let mut valid = true;
     let mut order_rng = ChaCha8Rng::seed_from_u64(SHUFFLE_SEED);
 
-    'warmups: for warmup_index in 0..config.warmup {
+    for warmup_index in 0..config.warmup {
         let mut order = (0..config.runs.len()).collect::<Vec<_>>();
         order.shuffle(&mut order_rng);
         for run_index in order {
@@ -1639,7 +1639,11 @@ pub fn run_bench(
                 })?;
                 if !warmup.valid {
                     if warmup.limit_reason.is_some() || watchdog.over_limit() {
-                        break 'warmups;
+                        return Err(format!(
+                            "warmup {warmup_index} hit limit: {}",
+                            warmup.limit_reason.as_deref().unwrap_or("memory_or_swap_limit")
+                        )
+                        .into());
                     }
                     return Err(format!("warmup {warmup_index} was invalid").into());
                 }
@@ -1867,5 +1871,30 @@ final_queue_limit = 0.01
         assert!(outcomes < 10_000);
 
         std::fs::remove_dir_all(output).unwrap();
+    }
+
+    #[test]
+    fn warmup_limit_returns_error_without_measured_records() {
+        let config_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench/engine-smoke.toml");
+        let mut config = EngineBenchConfig::load(&config_path).unwrap();
+        config.runs.truncate(1);
+        config.warmup = 1;
+        config.repetitions = 1;
+        config.limits.max_run_seconds = 1e-12;
+        config.validate().unwrap();
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let output = std::env::temp_dir().join(format!(
+            "payments-engine-warmup-limit-{}-{nonce}",
+            std::process::id()
+        ));
+        let error = run_bench(&config, &config_path, &output).unwrap_err();
+        assert!(error.to_string().contains("time_limit"));
+        assert!(!output.join("records.jsonl").exists());
+        assert!(!output.exists());
     }
 }
