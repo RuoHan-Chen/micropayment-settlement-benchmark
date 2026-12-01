@@ -10,6 +10,55 @@
 
 ## Active Increment
 
+**Operator Phase 4, E4 rerun instrumentation and randomized rate ordering**
+
+Status: Implementation and local verification complete on
+`devin/operator-e4-rerun`. The predictions file was copied byte-for-byte from
+`/home/ubuntu/drafts/e4r-predictions.md` (SHA-256
+`66cf76d1bee61fc2da1148b8879f07aa1e220015b697776a1f8bdff2beb6fd43`) and
+committed alone as `12b9049`.
+
+Scope: instrument per-lane deferred-credit wait and per-epoch lane handoff /
+credits-publication times; export these to engine records with the epoch arrays
+JSONL-only; add opt-in seeded shuffling of flattened `(run, rate)` points;
+create and validate the E4r L4/L6 configs. The L6 grid includes 42,000/s.
+No E4r experiment was run.
+
+Assumptions: a single `Instant` is created in the engine and copied to lane and
+settlement threads; handoff times include each lane's terminal handoff; credit
+timestamps are indexed by sequential epoch; `shuffle_rates` defaults to false
+so existing configs retain their old order and `order_index` behavior.
+
+Verification commands and results:
+
+```sh
+cargo fmt --all --check  # passed
+cargo clippy --workspace --all-targets -- -D warnings  # passed
+cargo test -p payments-engine -p payments-bench -- --test-threads=1  # 49 passed: 28 bench, 21 engine
+cargo run --release -p payments-bench --bin engine -- bench/engine-smoke.toml /tmp/e4r-engine-smoke  # 4/4 valid
+```
+
+The smoke record had `lane_backpressure_wait_seconds=[0.0, 0.004322588]`;
+truncated `epoch_handoff_ms` was
+`[[12.245892, 25.203189, 38.307311, 50.857288],
+[13.742596, 25.440976, 36.691655, 48.721622]]`; truncated
+`epoch_credits_ms` was
+`[15.837915, 27.330782, 40.33156, 52.79081, 65.556302, 79.419471,
+92.337626, 105.308227]`. CSV contained the lane wait field and omitted both
+epoch arrays. These debug-smoke values are correctness evidence, not
+performance measurements.
+
+Deviation: the first format check required `cargo fmt --all`; the first clippy
+attempt flagged the new output-writer test being placed before later items.
+The test was moved after the writer helpers, then final fmt, clippy, package
+tests, and smoke checks passed. No E4r rate run, analysis, or raw-result edit
+was performed.
+
+Recommended next increment: owner review, then an explicitly authorized E4r
+run and analysis on the shared Linux VM.
+
+## Previous Increment (operator Phase 4, PR 9 implementation)
+
 **Operator Phase 4, PR 9: hot-payer workload and E5 metrics**
 
 Status: Implementation and local verification complete on `devin/operator-pr9-hot-payer`; implementation commit `437eebb`. The six owner-authored E5 scenario/config files were committed unchanged as `7ca6a1a`.

@@ -94,6 +94,12 @@ pub struct EngineReport {
     pub lane_payments: Vec<u64>,
     /// Nanoseconds spent processing submissions per lane, excluding queue and credit waits.
     pub lane_busy_ns: Vec<u64>,
+    /// Nanoseconds spent waiting for deferred credits per lane.
+    pub lane_backpressure_wait_ns: Vec<u64>,
+    /// Nanoseconds since engine start when each lane hands off each epoch, including terminal.
+    pub epoch_handoff_ns: Vec<Vec<u64>>,
+    /// Nanoseconds since engine start when settlement delivers credits for each epoch.
+    pub epoch_credits_ns: Vec<u64>,
     pub verified: u64,
     pub acknowledged: u64,
     pub faults: u64,
@@ -215,6 +221,8 @@ struct LaneSummary {
     balances: Vec<u64>,
     lane_payments: u64,
     lane_busy_ns: u64,
+    lane_backpressure_wait_ns: u64,
+    epoch_handoff_ns: Vec<u64>,
     debits: HashMap<usize, u128>,
     verified: u64,
     acknowledged: u64,
@@ -225,6 +233,7 @@ struct LaneSummary {
 struct LaneContext<A: Authorizer> {
     lane: usize,
     lanes: usize,
+    engine_started: Instant,
     scenario: Scenario,
     authorizer: Arc<A>,
     settlement_sender: mpsc::Sender<SettlementMessage<A::Handoff>>,
@@ -245,6 +254,7 @@ impl<H> EpochSettlement<H> {
 
 struct SettlementSummary {
     incoming: Vec<u128>,
+    epoch_credits_ns: Vec<u64>,
 }
 
 struct SettlementContext<A, S>
@@ -254,6 +264,7 @@ where
 {
     receiver: Receiver<SettlementMessage<A::Handoff>>,
     delivery_senders: Vec<mpsc::Sender<CreditDelivery>>,
+    engine_started: Instant,
     lanes: usize,
     accounts: usize,
     spend_rule: SpendRule,
@@ -357,6 +368,7 @@ where
             return Err(EngineError::NoValidatorThreads);
         }
 
+        let engine_started = Instant::now();
         let authorizer = Arc::new(authorizer);
         let validator = Arc::new(validator);
         let metrics = Arc::new(EngineMetrics::new());
@@ -415,6 +427,7 @@ where
         let settlement_mode = config.validator;
         let settlement_on_thread_start = config.on_thread_start.clone();
         let settlement_lanes = config.lanes;
+        let settlement_engine_started = engine_started;
         let settlement_join = Some(thread::spawn(move || {
             if let Some(on_thread_start) = settlement_on_thread_start {
                 on_thread_start(ThreadRole::Settlement);
@@ -422,6 +435,7 @@ where
             settlement_loop(SettlementContext {
                 receiver: settlement_receiver,
                 delivery_senders,
+                engine_started: settlement_engine_started,
                 lanes: settlement_lanes,
                 accounts: settlement_scenario.accounts as usize,
                 spend_rule: settlement_scenario.spend_rule,
@@ -442,6 +456,7 @@ where
             let scenario = config.scenario.clone();
             let authorizer = Arc::clone(&authorizer);
             let settlement_sender = settlement_sender.clone();
+            let lane_engine_started = engine_started;
             let credits_receiver = if deferred {
                 Some(credit_receivers.remove(0))
             } else {
@@ -450,6 +465,7 @@ where
             let context = LaneContext {
                 lane,
                 lanes: config.lanes,
+                engine_started: lane_engine_started,
                 scenario,
                 authorizer,
                 settlement_sender,
@@ -624,6 +640,18 @@ where
             .iter()
             .map(|summary| summary.lane_busy_ns)
             .collect();
+        let lane_backpressure_wait_ns = lane_summaries
+            .iter()
+            .map(|summary| summary.lane_backpressure_wait_ns)
+            .collect();
+        let epoch_handoff_ns = lane_summaries
+            .iter_mut()
+            .map(|summary| std::mem::take(&mut summary.epoch_handoff_ns))
+            .collect();
+        let SettlementSummary {
+            incoming,
+            epoch_credits_ns,
+        } = settlement;
         let balances = if scenario.spend_rule == SpendRule::Immediate {
             lane_summaries
                 .into_iter()
@@ -639,8 +667,7 @@ where
                         .ok_or(EngineError::BalanceInvariant)?;
                 }
             }
-            settlement
-                .incoming
+            incoming
                 .into_iter()
                 .zip(debits)
                 .map(|(incoming, debited)| {
@@ -670,6 +697,9 @@ where
                 balances,
                 lane_payments,
                 lane_busy_ns,
+                lane_backpressure_wait_ns,
+                epoch_handoff_ns,
+                epoch_credits_ns,
                 verified,
                 acknowledged,
                 faults,
@@ -695,6 +725,7 @@ fn lane_loop<A: Authorizer>(
     let LaneContext {
         lane,
         lanes,
+        engine_started,
         scenario,
         authorizer,
         settlement_sender,
@@ -718,6 +749,8 @@ fn lane_loop<A: Authorizer>(
     let mut backpressure_events = 0_u64;
     let mut lane_payments = 0_u64;
     let mut lane_busy_ns = 0_u64;
+    let mut lane_backpressure_wait_ns = 0_u64;
+    let mut epoch_handoff_ns = Vec::new();
 
     loop {
         let message = receiver
@@ -807,6 +840,7 @@ fn lane_loop<A: Authorizer>(
                             .map(|handoff| (*account, handoff))
                     })
                     .collect();
+                let handoff_ns = engine_started.elapsed().as_nanos() as u64;
                 settlement_sender
                     .send(SettlementMessage::Report {
                         lane,
@@ -819,6 +853,7 @@ fn lane_loop<A: Authorizer>(
                         terminal: false,
                     })
                     .map_err(|_| EngineError::SettlementUnavailable)?;
+                epoch_handoff_ns.push(handoff_ns);
                 for state in sender_states.values_mut() {
                     authorizer.roll_epoch(state);
                 }
@@ -830,7 +865,11 @@ fn lane_loop<A: Authorizer>(
                         Ok(delivery) => delivery,
                         Err(mpsc::TryRecvError::Empty) => {
                             backpressure_events += 1;
-                            receiver.recv().map_err(|_| EngineError::SettlementClosed)?
+                            let wait_started = Instant::now();
+                            let delivery = receiver.recv();
+                            lane_backpressure_wait_ns = lane_backpressure_wait_ns
+                                .saturating_add(wait_started.elapsed().as_nanos() as u64);
+                            delivery.map_err(|_| EngineError::SettlementClosed)?
                         }
                         Err(mpsc::TryRecvError::Disconnected) => {
                             return Err(EngineError::SettlementClosed);
@@ -862,6 +901,7 @@ fn lane_loop<A: Authorizer>(
                             .map(|handoff| (*account, handoff))
                     })
                     .collect();
+                let handoff_ns = engine_started.elapsed().as_nanos() as u64;
                 settlement_sender
                     .send(SettlementMessage::Report {
                         lane,
@@ -874,10 +914,13 @@ fn lane_loop<A: Authorizer>(
                         terminal: true,
                     })
                     .map_err(|_| EngineError::SettlementUnavailable)?;
+                epoch_handoff_ns.push(handoff_ns);
                 return Ok(LaneSummary {
                     balances: balances.balances().to_vec(),
                     lane_payments,
                     lane_busy_ns,
+                    lane_backpressure_wait_ns,
+                    epoch_handoff_ns,
                     debits,
                     verified,
                     acknowledged,
@@ -897,6 +940,7 @@ where
     let SettlementContext {
         receiver,
         delivery_senders,
+        engine_started,
         lanes,
         accounts,
         spend_rule,
@@ -913,6 +957,7 @@ where
     let mut closed_count = 0;
     let mut terminal_epoch = None;
     let mut terminal_handoffs = Vec::new();
+    let mut epoch_credits_ns = Vec::new();
 
     while closed_count < lanes {
         match receiver.recv().map_err(|_| EngineError::SettlementClosed)? {
@@ -1030,6 +1075,7 @@ where
                         credits: result,
                     });
                 }
+                epoch_credits_ns.push(engine_started.elapsed().as_nanos() as u64);
             }
         }
     }
@@ -1054,7 +1100,10 @@ where
         )?;
     }
 
-    Ok(SettlementSummary { incoming })
+    Ok(SettlementSummary {
+        incoming,
+        epoch_credits_ns,
+    })
 }
 
 fn settle_and_record_close<H, S>(
