@@ -351,13 +351,16 @@ def e5(root, output, summary):
                 "other_lanes_busy_fraction": median(others_busy)}
         result[f"{share}%"] = entry
     checks = [v for entry in result.values() for k, v in entry.items() if k.startswith("L")]
-    summary["E5"] = {"shares": result, "confirmed": bool(checks) and all(
+    # The prediction covers L=4 and L=6 at all three shares; missing comparisons do not confirm it.
+    summary["E5"] = {"shares": result, "confirmed": len(checks) == 6 and all(
         0.85 <= c["measured_over_predicted"] <= 1.15 and c["busiest_lane_busy_fraction"] >= 0.8
         and c["other_lanes_busy_fraction"] < c["busiest_lane_busy_fraction"] for c in checks)}
     if result:
         figure, axis = plt.subplots(figsize=(7, 4))
         labels, measured, predicted = [], [], []
         for share, entry in result.items():
+            if 1 not in entry["median_rate"]:
+                continue
             for lanes in (1, 4, 6):
                 if lanes in entry["median_rate"]:
                     labels.append(f"{share}\nL={lanes}")
