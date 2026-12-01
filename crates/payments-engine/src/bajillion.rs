@@ -1,11 +1,18 @@
 use crate::Authorizer;
 use commonware_clearing::bajillion::Namespace;
-use commonware_cryptography::{ed25519::PrivateKey, sha256::Digest, Sha256, Signer};
-use payments_commonware::approval::{
-    admit_and_countersign, verify_request, Map, SenderState, SignedRequest, FIRST_EPOCH,
-    NAMESPACE_BYTES, OPERATOR_SEED,
+use commonware_cryptography::{
+    ed25519::{PrivateKey, PublicKey},
+    sha256::Digest,
+    Sha256, Signer,
 };
-use payments_core::ledger::{Decision, Reason};
+use payments_commonware::approval::{
+    admit_and_countersign, request_matches, verify_request, Map, SenderState, SignedRequest,
+    FIRST_EPOCH, NAMESPACE_BYTES, OPERATOR_SEED,
+};
+use payments_core::{
+    ledger::{Decision, Reason},
+    trace::Payment,
+};
 
 #[derive(Default)]
 pub struct BajillionSenderState {
@@ -17,21 +24,17 @@ pub struct BajillionAuthorizer {
     namespace: Namespace,
     operator: PrivateKey,
     empty_root: Digest,
+    accounts: Vec<PublicKey>,
 }
 
 impl BajillionAuthorizer {
-    pub fn new() -> Self {
+    pub fn new(accounts: Vec<PublicKey>) -> Self {
         Self {
             namespace: Namespace::new(NAMESPACE_BYTES),
             operator: PrivateKey::from_seed(OPERATOR_SEED),
             empty_root: Map::empty().root::<Sha256>(),
+            accounts,
         }
-    }
-}
-
-impl Default for BajillionAuthorizer {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -42,6 +45,7 @@ impl Authorizer for BajillionAuthorizer {
     fn authorize(
         &self,
         request: &Self::Request,
+        payment: &Payment,
         epoch: u64,
         sender: &mut Self::SenderState,
         admit: &mut dyn FnMut(&mut dyn FnMut() -> bool) -> Decision,
@@ -59,13 +63,28 @@ impl Authorizer for BajillionAuthorizer {
         };
 
         let mut verified = None;
+        let mut request_mismatch = false;
         let decision = {
             let mut verify = || {
                 verified = verify_request(request, &self.namespace, FIRST_EPOCH + epoch);
-                verified.is_some()
+                if verified.is_none() {
+                    return false;
+                }
+                let matches = self
+                    .accounts
+                    .get(payment.payer as usize)
+                    .zip(self.accounts.get(payment.payee as usize))
+                    .is_some_and(|(payer, payee)| {
+                        request_matches(request, payer, payee, payment.amount)
+                    });
+                request_mismatch = !matches;
+                matches
             };
             admit(&mut verify)
         };
+        if request_mismatch {
+            return Decision::Rejected(Reason::RequestMismatch);
+        }
         if decision != Decision::Accepted {
             return decision;
         }

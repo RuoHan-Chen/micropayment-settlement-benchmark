@@ -18,7 +18,9 @@
 
 pub mod approval;
 
-use crate::approval::{admit_and_countersign, verify_request, Approved, Map, SenderState};
+use crate::approval::{
+    admit_and_countersign, request_matches, verify_request, Approved, Map, SenderState,
+};
 use commonware_clearing::bajillion::{
     Checkpoint, Close, Epoch, Flow, Matrix, Namespace, Queue, Row, Summary, Withdrawal,
 };
@@ -188,15 +190,30 @@ impl Strategy for BajillionPartial {
         let namespace = &self.namespace;
         let counters = &mut self.counters;
         let mut verified = None;
+        let mut request_mismatch = false;
         let decision = self.admission.admit_with(payment, || match request {
             // No request could be formed; the admission policy classifies the payment.
             None => true,
             Some(request) => {
                 counters.requests_verified += 1;
                 verified = verify_request(request, namespace, epoch);
-                verified.is_some()
+                if verified.is_none() {
+                    return false;
+                }
+                let matches = self
+                    .accounts
+                    .get(payment.payer as usize)
+                    .zip(self.accounts.get(payment.payee as usize))
+                    .is_some_and(|(payer, payee)| {
+                        request_matches(request, payer, payee, payment.amount)
+                    });
+                request_mismatch = !matches;
+                matches
             }
         });
+        if request_mismatch {
+            return Decision::Rejected(Reason::RequestMismatch);
+        }
         if decision != Decision::Accepted {
             return decision;
         }

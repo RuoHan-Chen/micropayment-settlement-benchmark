@@ -87,3 +87,13 @@ dev-dependency of the engine. No Commonware API conflict was found. The
 `Authorizer::verification_count` default method is an additive inferred API
 detail to preserve missing-request counter semantics. No PR 5/6 work or
 performance benchmark run was included.
+
+## Reviewer follow-up: request binding
+
+The request signature is now checked against the payment submitted to the
+lane: the request account must equal the payer public key and its signed batch
+must contain exactly one entry for the payee and amount. The lane authorizer
+uses public account keys from the same `Client` account list. The legacy
+`BajillionPartial` adapter applies the same check. Mismatches have a dedicated
+`request_mismatch` reason; amount, payee, and payer mismatch tests assert
+rejection, and the amount mismatch test asserts balances are unchanged.

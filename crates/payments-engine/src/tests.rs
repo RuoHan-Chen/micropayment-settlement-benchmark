@@ -42,6 +42,11 @@ fn scenario(workload: Workload, payments: u64) -> Scenario {
     scenario
 }
 
+fn bajillion_authorizer(scenario: &Scenario) -> BajillionAuthorizer {
+    let client = Client::new(scenario, Namespace::new(NAMESPACE_BYTES));
+    BajillionAuthorizer::new(client.accounts().to_vec())
+}
+
 fn reference(
     scenario: &Scenario,
 ) -> (
@@ -135,7 +140,7 @@ fn run_deferred(
             scenario: scenario.clone(),
             on_thread_start: None,
         },
-        BajillionAuthorizer::new(),
+        bajillion_authorizer(&scenario),
         sinks,
     )
     .unwrap();
@@ -283,7 +288,7 @@ fn one_lane_immediate_equals_old_adapter() {
                 scenario: scenario.clone(),
                 on_thread_start: None,
             },
-            BajillionAuthorizer::new(),
+            bajillion_authorizer(&scenario),
             outcome_sinks,
         )
         .unwrap();
@@ -328,10 +333,10 @@ fn immediate_with_many_lanes_is_rejected() {
         EngineConfig {
             lanes: 2,
             queue_capacity: 1,
-            scenario,
+            scenario: scenario.clone(),
             on_thread_start: None,
         },
-        BajillionAuthorizer::new(),
+        bajillion_authorizer(&scenario),
         sinks,
     );
     assert_eq!(result.err(), Some(EngineError::ImmediateWithMultipleLanes));
@@ -350,7 +355,7 @@ fn out_of_range_account_is_rejected_without_panic() {
             scenario: scenario.clone(),
             on_thread_start: None,
         },
-        BajillionAuthorizer::new(),
+        bajillion_authorizer(&scenario),
         outcome_sinks,
     )
     .unwrap();
@@ -367,6 +372,55 @@ fn out_of_range_account_is_rejected_without_panic() {
 }
 
 #[test]
+fn signed_request_must_match_payment_fields() {
+    let mut scenario = Scenario::new(0x1a2b, 1);
+    scenario.accounts = 4;
+    let payment = TraceGenerator::new(&scenario).next().unwrap();
+    let mut client = Client::new(&scenario, Namespace::new(NAMESPACE_BYTES));
+    let prepared = client.prepare(&payment).unwrap();
+    let request = client.record(prepared, true);
+    let accounts = client.accounts().to_vec();
+
+    let mut wrong_amount = payment.clone();
+    wrong_amount.amount += 1;
+    let mut wrong_payee = payment.clone();
+    wrong_payee.payee = (payment.payee + 1) % scenario.accounts;
+    if wrong_payee.payee == wrong_payee.payer {
+        wrong_payee.payee = (wrong_payee.payee + 1) % scenario.accounts;
+    }
+    let mut wrong_payer = payment.clone();
+    wrong_payer.payer = (payment.payer + 1) % scenario.accounts;
+    if wrong_payer.payer == wrong_payer.payee {
+        wrong_payer.payer = (wrong_payer.payer + 1) % scenario.accounts;
+    }
+
+    for payment in [wrong_amount, wrong_payee, wrong_payer] {
+        let (outcome_sinks, records) = sinks(1);
+        let engine = Engine::new(
+            EngineConfig {
+                lanes: 1,
+                queue_capacity: 8,
+                scenario: scenario.clone(),
+                on_thread_start: None,
+            },
+            BajillionAuthorizer::new(accounts.clone()),
+            outcome_sinks,
+        )
+        .unwrap();
+        engine.submit(payment.clone(), Some(request.clone())).unwrap();
+        let report = engine.shutdown().unwrap();
+        assert_eq!(
+            records.lock().unwrap().as_slice(),
+            &[(payment.id, Decision::Rejected(Reason::RequestMismatch))]
+        );
+        assert_eq!(
+            report.balances,
+            vec![scenario.initial_balance; scenario.accounts as usize]
+        );
+    }
+}
+
+#[test]
 fn missing_request_matches_bajillion_adapter_fault_accounting() {
     let scenario = Scenario::new(9, 1);
     let payment = TraceGenerator::new(&scenario).next().unwrap();
@@ -378,7 +432,7 @@ fn missing_request_matches_bajillion_adapter_fault_accounting() {
             scenario: scenario.clone(),
             on_thread_start: None,
         },
-        BajillionAuthorizer::new(),
+        bajillion_authorizer(&scenario),
         outcome_sinks,
     )
     .unwrap();
@@ -411,10 +465,10 @@ fn oversupplied_scenario_is_rejected() {
         EngineConfig {
             lanes: 1,
             queue_capacity: 1,
-            scenario,
+            scenario: scenario.clone(),
             on_thread_start: None,
         },
-        BajillionAuthorizer::new(),
+        bajillion_authorizer(&scenario),
         outcome_sinks,
     );
     assert_eq!(result.err(), Some(EngineError::OversuppliedScenario));

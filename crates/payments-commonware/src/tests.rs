@@ -108,6 +108,36 @@ fn a_request_for_another_epoch_is_refused() {
     );
 }
 
+#[test]
+fn signed_request_must_match_payment_fields() {
+    let scenario = scenario(Workload::Uniform, 1);
+    let original = TraceGenerator::new(&scenario).next().unwrap();
+    let payments = [original.clone()];
+    let decisions = [Decision::Accepted];
+    let mut wrong_amount = original.clone();
+    wrong_amount.amount += 1;
+    let mut wrong_payee = original.clone();
+    wrong_payee.payee = (original.payee + 1) % scenario.accounts;
+    if wrong_payee.payee == wrong_payee.payer {
+        wrong_payee.payee = (wrong_payee.payee + 1) % scenario.accounts;
+    }
+    let mut wrong_payer = original.clone();
+    wrong_payer.payer = (original.payer + 1) % scenario.accounts;
+    if wrong_payer.payer == wrong_payer.payee {
+        wrong_payer.payer = (wrong_payer.payer + 1) % scenario.accounts;
+    }
+
+    for payment in [wrong_amount, wrong_payee, wrong_payer] {
+        let mut adapter = BajillionPartial::new(&scenario, &payments, &decisions, 1_000);
+        let before = adapter.admitted_balances().to_vec();
+        assert_eq!(
+            adapter.submit(&payment),
+            Decision::Rejected(Reason::RequestMismatch)
+        );
+        assert_eq!(adapter.admitted_balances(), before);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AdapterResult {
     decision_hash: String,

@@ -48,6 +48,7 @@ pub trait Authorizer: Send + Sync + 'static {
     fn authorize(
         &self,
         request: &Self::Request,
+        payment: &Payment,
         epoch: u64,
         sender: &mut Self::SenderState,
         admit: &mut dyn FnMut(&mut dyn FnMut() -> bool) -> Decision,
@@ -490,7 +491,7 @@ fn lane_loop<A: Authorizer>(
                     admission_decision = Some(decision);
                     decision
                 };
-                let decision = authorizer.authorize(&request, epoch, sender, &mut admit);
+                let decision = authorizer.authorize(&request, &payment, epoch, sender, &mut admit);
                 verified += authorizer.verification_count(&request, checks);
 
                 if admission_decision == Some(Decision::Accepted) {

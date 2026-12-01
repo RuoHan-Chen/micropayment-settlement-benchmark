@@ -64,6 +64,12 @@ intermittent test. Evidence and the lane-count table are in
 `docs/evidence/operator/pr4-lanes.md`. Recommended next increment: Operator
 Phase 2, PR 5, close assembly and validation.
 
+PR #25 reviewer follow-up: the engine and legacy adapter bind signed request
+fields to the submitted payer/payee/amount before sequence or balance checks.
+Commonware `Amounts` supports the required exact-one-entry check through
+`len()` and `iter()`. The implementation uses the `Client` public account-key
+list; no new external dependency was needed.
+
 ## Previous Increment (operator Phase 1, PR 3)
 
 **Client crate and shared approval logic**

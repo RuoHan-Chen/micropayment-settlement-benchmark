@@ -27,6 +27,22 @@ pub fn verify_request<'a>(
     request.verify::<Sha256>(namespace, epoch).ok()
 }
 
+pub fn request_matches(
+    request: &SignedRequest,
+    payer: &PublicKey,
+    payee: &PublicKey,
+    amount: u64,
+) -> bool {
+    if &request.account != payer || request.batch.len() != 1 {
+        return false;
+    }
+    request
+        .batch
+        .iter()
+        .next()
+        .is_some_and(|(account, value)| account == payee && value == amount)
+}
+
 #[allow(clippy::type_complexity)]
 pub fn admit_and_countersign(
     verified: Verified<'_, PublicKey, Digest, u64>,
