@@ -12,22 +12,47 @@
 
 **Operator Phase 1, PR 1: Commonware API feasibility probe**
 
-Status: Authorized for the next agent to begin from current `main`; no work started.
+Status: Complete, pending owner review (PR open).
 
 Scope: answer Open Questions 1-3 in `docs/designs/bajillion-operator-engine.md`
-with a small compile-and-run probe against pinned `commonware-clearing =2026.11.0`:
-whether request/state/signature types can cross worker threads, whether the
-public API supports one signed state covering multiple payments, and how the
-crate treats close finality. Record the exact API evidence and a go/fallback
-decision. Stop if the real API conflicts with the plan.
+against `commonware-clearing =2026.11.0`. Files: new
+`crates/payments-commonware/tests/api_probe.rs` and
+`docs/evidence/operator/pr1-api-probe.md`; updates to this checkpoint,
+`docs/designs/operator-decisions.md`, and Open Questions 1-3 in
+`docs/designs/bajillion-operator-engine.md`.
 
-Gate: a written, reproducible result with commands and output, and a decision
-on sender-owned lanes versus the staged-pipeline fallback. Open a PR for this
-increment and stop for review; do not start PR 2 early.
+- Q1: YES. The listed owned protocol types are `Send + Sync + 'static`;
+  `Verified<'a, ..>` is `Send` but borrows its request. Requests can be moved to
+  sender-owned lanes and verified/admitted in the lane.
+- Q2: YES, as an aggregated receiver amount per request. Repeated payments to
+  one receiver become one `k * amount` entry; per-payment identity is not
+  retained. E7 remains feasible with that caveat.
+- Q3: posts are immediately final; a challenge halts without reverting posts.
+  This is crate documentation evidence, not an executable ledger test.
+- Decision: GO for sender-owned lanes, conditional on the tests; no fallback.
 
-Non-goals: no engine, client crate, benchmarks, networking, persistence, chain
-integration, or merge of the side experiments. Before editing, restate scope,
-files, assumptions and verification commands per `AGENTS.md`.
+Commands and results:
+
+```sh
+rustc --version                            # rustc 1.95.0 (59807616e 2026-04-14)
+nproc                                      # 8
+cargo test -p payments-commonware --test api_probe -- --nocapture  # 3 passed
+cargo fmt --all --check                    # passed
+cargo clippy --workspace --all-targets -- -D warnings  # passed
+cargo test --workspace                     # passed: 53 tests, 0 failed
+git diff --check                           # passed
+```
+
+The probe output and exact source references are in
+`docs/evidence/operator/pr1-api-probe.md`. Two earlier parallel `cargo test
+--workspace` runs hit the existing timing-sensitive saturation unit test;
+the focused test and serial workspace test passed, and the standard workspace
+command passed on its third run. Deviations: Q3 is documentation-only; the
+probe is an integration-test file, not a binary. Risks: `commonware-clearing`
+is ALPHA, `Verified` is request-borrowed, batch aggregation loses per-payment
+identity, and one existing saturation unit test is timing-sensitive on the
+shared VM. Recommended next increment: Phase 1 PR 2 (spend rule); do not start
+it in this increment.
 
 ## Previous Increment (benchmark scope)
 
@@ -47,7 +72,7 @@ Recommended next increment: owner decision on the FR6 queue rule.
 
 **Missing runs: hot-recipient workload and saturation of the non-baseline strategies (requested by the owner; not a plan stage)**
 
-Status: Complete, pending PR review. Linux smoke evidence only; nothing was run on the M4.
+Status: Complete, merged.
 
 Scope stated before editing: add the design's hot-recipient workload (M2), run it on all five local strategies, and run the open-loop saturation harness on `bajillion-partial` and the local Circle-style model (`gateway-model`). Non-goals: no change to FR6, the p99 limit or any strategy; no optimization (the close-only parallel work is a separate PR by another session); no traffic to Circle.
 
@@ -86,7 +111,7 @@ Recommended next increment: rerun everything on the M4; decide whether to revise
 
 **Review corrections (requested by the owner's reviewer; not a plan stage)**
 
-Status: Complete, pending PR review.
+Status: Complete, merged.
 
 Scope stated before editing: confirm each reviewer finding against code and raw data, then correct claims, labels, scripts and evidence. Where a number misses a design rule, the claim is corrected and the rule is kept. Non-goals: no change to the design, the saturation rule in the harness, or the raw saturation data; no M4 runs. Guess (owner asleep): corrections are one PR on top of the stack, not edits to each stage branch, to avoid rebasing eight stacked branches.
 
@@ -126,7 +151,7 @@ Recommended next increment: owner decision on the FR6 queue rule, then M4 reruns
 
 **Stage 08: measured cross-protocol comparison (requested after the class report; not in the original plan)**
 
-Status: Complete, pending PR review.
+Status: Complete, merged.
 
 Scope stated before editing: add a local model of Circle Gateway's published mechanism, run Commonware's legacy benchmark with 16 workers on the Linux VM (user-approved for Devin only), run TigerBeetle locally, and write a comparison for class. Non-goals: no traffic to Circle or any public service, no M4 results, no saturation run of the new strategy, no change to the existing strategies.
 
@@ -171,7 +196,7 @@ Recommended next increment: rerun `bench/m5-protocols.toml` and `scripts/run_tig
 
 **Review and class report (requested after Stage 07; not a stage in the implementation plan)**
 
-Status: Complete, pending PR review.
+Status: Complete, merged.
 
 - `docs/review.md`: what holds up, what is weaker than it looks, and which findings are worth presenting.
 - Close-size sweep, the design's M3 batch-size item: `bench/m3-close-{100,10000,100000}.toml`, rerun in review with 5 repetitions and one warm-up at a clean commit, 120 records, all valid (the first sweep had 3 repetitions, no warm-up and a dirty worktree). With `m3-bajillion` (1,000) this gives four close sizes. Settlement bytes per accepted payment at 100K payments:
@@ -311,4 +336,4 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
 
 ## Recommended Next Increment
 
-All planned stages are complete on Linux. Rerun the report inputs and `bench/m4-verify-batch.toml` on the Apple M4 (commands in `docs/report.md` and above), regenerate `report/m4`, and only then state headline numbers.
+Phase 1 PR 2: implement the spend rule as the next authorized increment. Do not begin it before owner review of PR 1.

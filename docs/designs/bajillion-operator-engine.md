@@ -239,9 +239,9 @@ Critical gaps (no test, no handling, silent): none. Two paths have required hand
 
 ## Open Questions
 
-1. Are the crate's types `Send` (and `Sync` where shared)? PR 1.
-2. Can a sender sign one state covering k payments to the same recipient? PR 1. If not, E7 is limited or dropped.
-3. Does crate 2026.11.0 implement immediate finality (paper) or a challenge window (blog)? PR 1; recorded, not blocking.
+1. Are the crate's types `Send` (and `Sync` where shared)? PR 1. Answered in PR 1: yes; owned protocol types are `Send + Sync + 'static`, and `Verified` is `Send` while borrowing its request ([evidence](../evidence/operator/pr1-api-probe.md)).
+2. Can a sender sign one state covering k payments to the same recipient? PR 1. If not, E7 is limited or dropped. Answered in PR 1: yes as one aggregated `k * amount` entry, without per-payment identity ([evidence](../evidence/operator/pr1-api-probe.md)).
+3. Does crate 2026.11.0 implement immediate finality (paper) or a challenge window (blog)? PR 1; recorded, not blocking. Answered in PR 1: immediate finality; challenges halt without reverting posts ([evidence](../evidence/operator/pr1-api-probe.md)).
 4. Is the shared VM quiet enough for E4? If stalls dominate, report it; E2, E3 and E9 are less sensitive.
 
 ## Success Criteria
