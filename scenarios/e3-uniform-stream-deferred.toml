@@ -1,0 +1,10 @@
+# Operator PR 7 (E3): m1b-uniform-stream's seed, accounts and workload under DeferredTwoEpochs.
+# 12,000/s x 35 s = 420,000 payments are needed at the highest E3 rate.
+seed = 2
+accounts = 10000
+payments = 500000
+spend_rule = "deferred_two_epochs"
+epoch_length = 1000
+
+[workload]
+kind = "uniform"

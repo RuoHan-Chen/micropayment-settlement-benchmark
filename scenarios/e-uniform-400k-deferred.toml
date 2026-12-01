@@ -1,0 +1,9 @@
+# Operator PR 7 (E2, E8, E9, E10): m1-uniform-1m's seed, accounts and workload at 400,000 payments, under DeferredTwoEpochs.
+seed = 1
+accounts = 10000
+payments = 400000
+spend_rule = "deferred_two_epochs"
+epoch_length = 1000
+
+[workload]
+kind = "uniform"

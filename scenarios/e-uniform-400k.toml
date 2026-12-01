@@ -1,0 +1,7 @@
+# Operator PR 7 (E1): m1-uniform-1m's seed, accounts and workload at 400,000 payments, Immediate (the old adapter's only rule).
+seed = 1
+accounts = 10000
+payments = 400000
+
+[workload]
+kind = "uniform"
