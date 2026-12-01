@@ -2836,6 +2836,7 @@ dependencies = [
  "commonware-cryptography",
  "commonware-parallel",
  "payments-core",
+ "serde_json",
  "toml 0.8.23",
 ]
 
