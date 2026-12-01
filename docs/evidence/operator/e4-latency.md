@@ -25,6 +25,7 @@ Machine: shared Linux cloud-agent VM, 8 logical CPUs, pinned. Raw records: `resu
 
 **What explains it.**
 - Failures follow settlement backpressure. Runs that fail the 10 ms limit mostly have dozens to thousands of lane waits for the previous epoch's credits; passing runs mostly have under 20. When the single settlement thread falls behind, a lane stops at the epoch boundary, and arrivals queue behind it.
-- That is why sustainable rates sit far below closed-loop rates, and why six lanes do not sustain more than four: more lanes means more epochs per second for one settlement thread.
+- That is why sustainable rates sit far below closed-loop rates. The epoch rate depends on the offered rate (1,000 payments per epoch), not on the lane count, so at a given rate both lane counts load the one settlement thread equally.
+- Six lanes are not worse than four. The grids differ, because each is scaled to its own closed-loop rate: L=6 has no point between 31,000/s and 52,000/s. At comparable rates L=6 passes more often: 3/5 at 52,000/s against 1/5 for L=4 at 49,000/s, and 2/5 against 0/5 at 63,000/s. Neither sustains much above about 40,000–50,000/s. The highest sustainable rate at L=6 lies somewhere in 31,000–52,000/s and was not located.
 - The curve is not monotonic at L=4: 35,000/s fails every run, while 42,000/s passes every run. Its backpressure is higher too (median 77 against 9). The cause is not identified. Rates ran in ascending order within each repetition (the harness shuffles run configurations, not rates), so time-correlated VM noise cannot be ruled out.
 - Sustainable here is a grid result. The true limit lies between grid points and is not bisected.
