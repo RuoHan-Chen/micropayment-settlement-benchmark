@@ -36,6 +36,20 @@ drivers poll the memory/swap watchdog and run-time limit during submission,
 stop further arrivals when a limit trips, shut down the engine, and write an
 invalid record with its `limit_reason`.
 
+PR #27 findings 3–6 follow-up: the open-loop scheduler is pinned and tracked
+separately from the CPU-0 submission worker; queue sampling uses an atomic
+completion counter. Closed-loop records now include settlement-inclusive
+finite-completion metrics and enqueue-to-outcome service latency, with submit
+wait recorded separately. The v2 smoke produced four valid, pinned records.
+The first v2 run exposed that pinning the scheduler on the shared runpoint
+thread reduced later `available_parallelism()` to one; moving scheduling to a
+scoped thread fixed the pinning leak.
+
+Follow-up checks: `cargo test -p payments-bench` (19 passed),
+`cargo fmt --all --check`, and workspace clippy with `-D warnings` passed.
+The release engine smoke wrote four valid, pinned records; the no-flag report
+output was byte-identical to the prior generated baseline.
+
 Verification on the shared Linux cloud VM (Intel Xeon, 8 logical CPUs,
 31.3 GiB RAM), `rustc 1.95.0 (59807616e 2026-04-14)`:
 
