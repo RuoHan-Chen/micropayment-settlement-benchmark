@@ -10,6 +10,8 @@ Read, in order:
 4. For the operator work: `docs/designs/bajillion-operator-engine.md`
 5. For current operator decisions and rationale: `docs/designs/operator-decisions.md`
 
+Background: the Bajillion paper that inspired the study (arXiv 2611.21883) is summarized, with a local PDF, in `docs/research/bajillion-paper.md`.
+
 The benchmark design remains the source of truth for existing results. The
 operator design specifies amendments for new operator experiments only.
 `PROGRESS.md` identifies the only increment currently authorized for implementation.
