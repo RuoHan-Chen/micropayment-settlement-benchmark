@@ -653,7 +653,16 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
 - At the initial PR 7 validation gate, no E1–E10 experiment configuration had been run. The bounded smoke checks above and the one guarded L=1 timing attempt were the only scenario runs.
 - E4 L4 stopped at `warmup 0 hit limit: time_limit` after 608.79 s with no records. Open-loop `execution_seconds` includes `worker.join()`, so deferred epoch-ordered validation of the whole offered trace runs inside shutdown: 63,000/s × 25 s is 1.575M payments (about 1,575 closes), requiring roughly 50 s at 30k rows/s beyond the measurement window. The fix raises only the engine harness run cap to 120 s; finite/saturation stay at 60 s, and measurement windows and memory/swap watchdogs are unchanged.
 
+## E4 rerun execution
+
+- Ran serially on the shared Linux VM (8 logical CPUs). Logs: `/home/ubuntu/pr9-logs/e4r-latency-L4.log` and `/home/ubuntu/pr9-logs/e4r-latency-L6.log`.
+- L4 command: `cargo run --release -p payments-bench --bin engine -- bench/e4r-latency-L4.toml results/linux-smoke/operator/e4r-latency-L4`. Wall time 5,712.41 s; 30/30 valid; peak RSS 3,869,556,736 bytes; no limit reasons; swap growth 0 bytes.
+- L6 command: `cargo run --release -p payments-bench --bin engine -- bench/e4r-latency-L6.toml results/linux-smoke/operator/e4r-latency-L6`. Wall time 9,156.10 s; 35/35 valid; peak RSS 5,756,039,168 bytes; no limit reasons; swap growth 0 bytes.
+- All records carry commit `255110c9cb333e98bd7b874f05c25693219721f3` and `dirty_worktree=false`. Repetition 0 order (`order_index` → offered payments/s): L4 `0→49,000; 1→63,000; 2→42,000; 3→21,000; 4→35,000; 5→56,000`; L6 `0→94,000; 1→42,000; 2→63,000; 3→84,000; 4→52,000; 5→73,000; 6→31,000`.
+- No point hit `time_limit`; no invalid records, RSS limit, swap limit, or crash occurred. Temporary local exclusions kept result paths out of worktree metadata during each run and were removed before staging. No analysis was generated.
+- Risk: the raw E4r records have not yet been analyzed. Recommended next increment: owner-written analysis and review of these records, then the next owner-authorized operator increment.
+
 ## Recommended Next Increment
 
-Owner review of the completed PR 9 E5 results; then the next owner-authorized
-operator increment.
+Owner analysis and review of the E4r raw records; then the next
+owner-authorized operator increment.
