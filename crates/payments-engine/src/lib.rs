@@ -12,7 +12,7 @@ use payments_core::{
     trace::Payment,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     marker::PhantomData,
     sync::{
@@ -304,6 +304,7 @@ pub struct Engine<A: Authorizer, S: Settler<A::Handoff>, V> {
     validator: Arc<V>,
     validator_mode: ValidatorMode,
     close_store: Arc<Mutex<BTreeMap<u64, S::Close>>>,
+    taken_closes: Arc<Mutex<BTreeSet<u64>>>,
     metrics: Arc<EngineMetrics>,
     scenario: Scenario,
     lanes: usize,
@@ -353,6 +354,7 @@ where
         let validator = Arc::new(validator);
         let metrics = Arc::new(EngineMetrics::new());
         let close_store = Arc::new(Mutex::new(BTreeMap::new()));
+        let taken_closes = Arc::new(Mutex::new(BTreeSet::new()));
         let (validator_sender, validator_joins) = match config.validator {
             ValidatorMode::Deferred => (None, Vec::new()),
             ValidatorMode::Concurrent { threads } => {
@@ -464,6 +466,7 @@ where
             validator,
             validator_mode: config.validator,
             close_store,
+            taken_closes,
             metrics,
             scenario: config.scenario,
             lanes: config.lanes,
@@ -484,7 +487,11 @@ where
     }
 
     pub fn take_close(&self, epoch: u64) -> Option<S::Close> {
-        self.close_store.lock().ok()?.get(&epoch).cloned()
+        let close = self.close_store.lock().ok()?.get(&epoch)?.clone();
+        if !self.taken_closes.lock().ok()?.insert(epoch) {
+            return None;
+        }
+        Some(close)
     }
 
     pub fn end_epoch(&self, epoch: u64) -> Result<(), EngineError> {
@@ -509,6 +516,12 @@ where
     }
 
     pub fn shutdown(self) -> Result<EngineReport, EngineError> {
+        self.shutdown_with_closes().map(|(report, _)| report)
+    }
+
+    pub fn shutdown_with_closes(
+        self,
+    ) -> Result<(EngineReport, BTreeMap<u64, S::Close>), EngineError> {
         let Self {
             senders,
             joins,
@@ -517,6 +530,7 @@ where
             validator,
             validator_mode,
             close_store,
+            taken_closes,
             metrics,
             scenario,
             ..
@@ -624,20 +638,35 @@ where
                 .collect::<Result<Vec<_>, _>>()?
         };
 
-        Ok(EngineReport {
-            balances,
-            verified,
-            acknowledged,
-            faults,
-            closes: metrics.closes.load(Ordering::Relaxed),
-            closes_valid: metrics.closes_valid.load(Ordering::Relaxed),
-            closes_invalid: metrics.closes_invalid.load(Ordering::Relaxed),
-            backpressure_events,
-            max_validator_backlog: metrics.max_validator_backlog.load(Ordering::Relaxed),
-            valid: faults == 0
-                && metrics.closes_invalid.load(Ordering::Relaxed) == 0
-                && metrics.credits_valid.load(Ordering::Relaxed),
-        })
+        let taken_closes = taken_closes
+            .lock()
+            .map_err(|_| EngineError::InvalidSettlement)?
+            .clone();
+        let closes = close_store
+            .lock()
+            .map_err(|_| EngineError::InvalidSettlement)?
+            .iter()
+            .filter(|(epoch, _)| !taken_closes.contains(*epoch))
+            .map(|(&epoch, close)| (epoch, close.clone()))
+            .collect();
+
+        Ok((
+            EngineReport {
+                balances,
+                verified,
+                acknowledged,
+                faults,
+                closes: metrics.closes.load(Ordering::Relaxed),
+                closes_valid: metrics.closes_valid.load(Ordering::Relaxed),
+                closes_invalid: metrics.closes_invalid.load(Ordering::Relaxed),
+                backpressure_events,
+                max_validator_backlog: metrics.max_validator_backlog.load(Ordering::Relaxed),
+                valid: faults == 0
+                    && metrics.closes_invalid.load(Ordering::Relaxed) == 0
+                    && metrics.credits_valid.load(Ordering::Relaxed),
+            },
+            closes,
+        ))
     }
 }
 

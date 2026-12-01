@@ -53,38 +53,63 @@ fn bajillion_authorizer(scenario: &Scenario) -> BajillionAuthorizer {
 
 struct RejectFirstAuthorizer;
 
+#[derive(Default)]
+struct RejectFirstState {
+    rejected_once: bool,
+    accepted_total: u128,
+}
+
 impl Authorizer for RejectFirstAuthorizer {
     type Request = ();
-    type SenderState = bool;
-    type Handoff = ();
+    type SenderState = RejectFirstState;
+    type Handoff = u128;
 
     fn authorize(
         &self,
         _request: &Self::Request,
-        _payment: &payments_core::Payment,
+        payment: &payments_core::Payment,
         _epoch: u64,
         sender: &mut Self::SenderState,
         admit: &mut dyn FnMut(&mut dyn FnMut() -> Result<(), Reason>) -> Decision,
     ) -> Decision {
         let mut authorize = || Ok(());
         let decision = admit(&mut authorize);
-        if decision == Decision::Accepted && !*sender {
-            *sender = true;
+        if decision == Decision::Accepted && !sender.rejected_once {
+            sender.rejected_once = true;
             Decision::Rejected(Reason::Malformed)
         } else {
+            if decision == Decision::Accepted {
+                sender.accepted_total += u128::from(payment.amount);
+            }
             decision
         }
     }
 
-    fn handoff(&self, _account: u32, _sender: &Self::SenderState) -> Option<Self::Handoff> {
-        None
+    fn handoff(&self, _account: u32, sender: &Self::SenderState) -> Option<Self::Handoff> {
+        (sender.accepted_total != 0).then_some(sender.accepted_total)
     }
 
-    fn handoff_credit_total(&self, _handoff: &Self::Handoff) -> u128 {
-        0
+    fn handoff_credit_total(&self, handoff: &Self::Handoff) -> u128 {
+        *handoff
     }
 
     fn roll_epoch(&self, _sender: &mut Self::SenderState) {}
+}
+
+struct UnitSettler;
+
+impl Settler<u128> for UnitSettler {
+    type Close = ();
+
+    fn settle(&mut self, _epoch: u64, _handoffs: Vec<(u32, u128)>) -> Self::Close {}
+}
+
+struct UnitValidator;
+
+impl CloseValidator<()> for UnitValidator {
+    fn validate(&self, _close: &()) -> bool {
+        true
+    }
 }
 
 fn reference(
@@ -669,8 +694,8 @@ fn authorizer_rejection_does_not_commit_balance_or_sequence() {
         },
         RejectFirstAuthorizer,
         outcome_sinks,
-        BajillionSettler::new(),
-        BajillionValidator::new(),
+        UnitSettler,
+        UnitValidator,
     )
     .unwrap();
     engine.submit(first.clone(), ()).unwrap();
@@ -692,53 +717,12 @@ fn authorizer_rejection_does_not_commit_balance_or_sequence() {
     assert!(!report.valid);
 }
 
-struct FaultingAuthorizer(BajillionAuthorizer);
-
-impl Authorizer for FaultingAuthorizer {
-    type Request = Option<SignedRequest>;
-    type SenderState = <BajillionAuthorizer as Authorizer>::SenderState;
-    type Handoff = Row<PublicKey, u64>;
-
-    fn authorize(
-        &self,
-        request: &Self::Request,
-        payment: &payments_core::Payment,
-        epoch: u64,
-        sender: &mut Self::SenderState,
-        admit: &mut dyn FnMut(&mut dyn FnMut() -> Result<(), Reason>) -> Decision,
-    ) -> Decision {
-        let decision = self.0.authorize(request, payment, epoch, sender, admit);
-        if decision == Decision::Accepted {
-            Decision::Rejected(Reason::Malformed)
-        } else {
-            decision
-        }
-    }
-
-    fn handoff(&self, account: u32, sender: &Self::SenderState) -> Option<Self::Handoff> {
-        self.0.handoff(account, sender)
-    }
-
-    fn handoff_credit_total(&self, handoff: &Self::Handoff) -> u128 {
-        self.0.handoff_credit_total(handoff)
-    }
-
-    fn roll_epoch(&self, sender: &mut Self::SenderState) {
-        self.0.roll_epoch(sender);
-    }
-
-    fn verification_count(&self, request: &Self::Request, callback_calls: u64) -> u64 {
-        self.0.verification_count(request, callback_calls)
-    }
-}
-
 #[test]
 fn fault_marks_run_invalid_even_when_close_is_valid() {
     let mut scenario = Scenario::new(23, 1);
     scenario.spend_rule = SpendRule::DeferredTwoEpochs;
     scenario.epoch_length = Some(1);
-    let (payments, decisions, balances, _) = reference(&scenario);
-    let requests = requests_for_trace(&scenario, &payments, &decisions, None);
+    let payment = TraceGenerator::new(&scenario).next().unwrap();
     let (sinks, records) = sinks(1);
     let engine = Engine::new(
         EngineConfig {
@@ -748,23 +732,25 @@ fn fault_marks_run_invalid_even_when_close_is_valid() {
             on_thread_start: None,
             validator: ValidatorMode::Deferred,
         },
-        FaultingAuthorizer(bajillion_authorizer(&scenario)),
+        RejectFirstAuthorizer,
         sinks,
-        BajillionSettler::new(),
-        BajillionValidator::new(),
+        UnitSettler,
+        UnitValidator,
     )
     .unwrap();
-    engine
-        .submit(payments[0].clone(), requests[0].clone())
-        .unwrap();
+    engine.submit(payment.clone(), ()).unwrap();
     engine.end_epoch(0).unwrap();
     let report = engine.shutdown().unwrap();
     assert_eq!(
         records.lock().unwrap()[0].1,
         Decision::Rejected(Reason::Malformed)
     );
-    assert_eq!(report.balances, balances);
+    assert_eq!(
+        report.balances,
+        vec![scenario.initial_balance; scenario.accounts as usize]
+    );
     assert_eq!(report.faults, 1);
+    assert_eq!(report.closes, 1);
     assert_eq!(report.closes_valid, report.closes);
     assert_eq!(report.closes_invalid, 0);
     assert!(!report.valid);
@@ -1053,30 +1039,15 @@ fn invalid_close_marks_run_invalid() {
     assert!(!report.valid);
 }
 
-struct CapturingSettler {
-    inner: BajillionSettler,
-    closes: mpsc::Sender<Vec<u8>>,
-}
-
-impl Settler<Row<PublicKey, u64>> for CapturingSettler {
-    type Close = BajillionClose;
-
-    fn settle(&mut self, epoch: u64, handoffs: Vec<(u32, Row<PublicKey, u64>)>) -> Self::Close {
-        let close = self.inner.settle(epoch, handoffs);
-        self.closes
-            .send(close.signed_close.encode().to_vec())
-            .unwrap();
-        close
-    }
-}
-
-fn run_open_epoch(explicit_end_epoch: bool, payment_count: usize) -> (EngineReport, Vec<Vec<u8>>) {
+fn run_open_epoch(
+    explicit_end_epoch: bool,
+    payment_count: usize,
+) -> (EngineReport, BTreeMap<u64, Vec<u8>>) {
     let scenario = scenario(Workload::Uniform, 4);
     let (payments, decisions, _, _) = reference(&scenario);
     assert!(decisions[..payment_count].contains(&Decision::Accepted) || payment_count == 0);
     let requests = requests_for_trace(&scenario, &payments, &decisions, None);
     let (sinks, _) = sinks(1);
-    let (close_sender, close_receiver) = mpsc::channel();
     let engine = Engine::new(
         EngineConfig {
             lanes: 1,
@@ -1087,21 +1058,38 @@ fn run_open_epoch(explicit_end_epoch: bool, payment_count: usize) -> (EngineRepo
         },
         bajillion_authorizer(&scenario),
         sinks,
-        CapturingSettler {
-            inner: BajillionSettler::new(),
-            closes: close_sender,
-        },
+        BajillionSettler::new(),
         BajillionValidator::new(),
     )
     .unwrap();
     for (payment, request) in payments.iter().zip(requests).take(payment_count) {
         engine.submit(payment.clone(), request).unwrap();
     }
-    if explicit_end_epoch {
+    let taken_close = if explicit_end_epoch {
         engine.end_epoch(0).unwrap();
-    }
-    let report = engine.shutdown().unwrap();
-    (report, close_receiver.into_iter().collect())
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(close) = engine.take_close(0) {
+                break Some(close);
+            }
+            assert!(Instant::now() < deadline, "explicit epoch close timed out");
+            thread::yield_now();
+        }
+    } else {
+        None
+    };
+    let (report, unclaimed) = engine.shutdown_with_closes().unwrap();
+    let closes = match taken_close {
+        Some(close) => {
+            assert!(unclaimed.is_empty());
+            BTreeMap::from([(0, close.signed_close.encode().to_vec())])
+        }
+        None => unclaimed
+            .into_iter()
+            .map(|(epoch, close)| (epoch, close.signed_close.encode().to_vec()))
+            .collect(),
+    };
+    (report, closes)
 }
 
 #[test]

@@ -19,12 +19,10 @@
 pub mod approval;
 
 use crate::approval::{
-    admit_and_countersign, verify_request, Approved, CloseCheckpoint, Map, SenderState, SignedClose,
-    request_matches,
+    admit_and_countersign, request_matches, verify_request, Approved, CloseCheckpoint, Map,
+    SenderState, SignedClose,
 };
-use commonware_clearing::bajillion::{
-    Checkpoint, Close, Epoch, Flow, Matrix, Namespace, Queue, Row, Summary, Withdrawal,
-};
+use commonware_clearing::bajillion::{Epoch, Flow, Namespace, Row};
 use commonware_codec::{Encode, EncodeSize};
 use commonware_cryptography::{
     ed25519::{PrivateKey, PublicKey, Signature},
