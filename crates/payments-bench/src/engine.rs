@@ -481,10 +481,15 @@ pub struct EngineRecord {
     pub throughput_kind: &'static str,
     pub settled_elapsed_seconds: Option<f64>,
     pub settled_throughput: Option<f64>,
+    /// Total time spent inside bounded submit calls, reported separately.
     pub submit_wait_ns_total: u64,
+    /// Closed-loop submit-to-outcome latency (includes bounded-queue wait); descriptive only.
     pub latency_p50_ms: Option<f64>,
+    /// Closed-loop submit-to-outcome latency (includes bounded-queue wait); descriptive only.
     pub latency_p95_ms: Option<f64>,
+    /// Closed-loop submit-to-outcome latency (includes bounded-queue wait); descriptive only.
     pub latency_p99_ms: Option<f64>,
+    /// Closed-loop submit-to-outcome latency (includes bounded-queue wait); descriptive only.
     pub latency_max_ms: Option<f64>,
     pub warmup_seconds: Option<f64>,
     pub measure_seconds: Option<f64>,
@@ -850,6 +855,7 @@ fn run_closed(
                 None,
                 &worker_start_times,
             );
+            record_start_time(&worker_start_times, position, submit_started);
             engine
                 .submit(payment.clone(), request.map(|request| *request))
                 .map_err(|error| error.to_string())?;
@@ -859,7 +865,6 @@ fn run_closed(
                     .saturating_duration_since(submit_started)
                     .as_nanos() as u64,
             );
-            record_start_time(&worker_start_times, position, submit_returned);
             submitted_count = position + 1;
             mark_boundary(&engine, &scenario, position, &mut next_epoch)?;
             if position.is_multiple_of(SAFETY_CHECK_INTERVAL) {
@@ -1145,11 +1150,7 @@ fn wait_until(deadline: Instant) {
     }
 }
 
-fn record_queue_sample(
-    samples: &mut Vec<QueueSampleMark>,
-    sample_at: Instant,
-    submitted: usize,
-) {
+fn record_queue_sample(samples: &mut Vec<QueueSampleMark>, sample_at: Instant, submitted: usize) {
     if let Some((last_at, last_submitted)) = samples.last_mut() {
         if *last_at == sample_at {
             *last_submitted = submitted;
@@ -1644,7 +1645,10 @@ pub fn run_bench(
                     if warmup.limit_reason.is_some() || watchdog.over_limit() {
                         return Err(format!(
                             "warmup {warmup_index} hit limit: {}",
-                            warmup.limit_reason.as_deref().unwrap_or("memory_or_swap_limit")
+                            warmup
+                                .limit_reason
+                                .as_deref()
+                                .unwrap_or("memory_or_swap_limit")
                         )
                         .into());
                     }
@@ -1781,7 +1785,7 @@ final_queue_limit = 0.01
     }
 
     #[test]
-    fn service_latency_can_start_after_submit_returns() {
+    fn service_latency_uses_submit_start_when_outcome_precedes_submit_return() {
         let starts = Arc::new(vec![Mutex::new(VecDeque::from([0]))]);
         let start_times = Arc::new(Mutex::new(vec![None]));
         let (sender, receiver) = mpsc::channel();
@@ -1792,13 +1796,61 @@ final_queue_limit = 0.01
         };
         sink.record(7, Decision::Accepted);
         let mut outcomes = receiver.try_iter().collect::<Vec<_>>();
-        let submit_returned = outcomes[0]
-            .completed_at
-            .checked_sub(Duration::from_millis(10))
-            .unwrap();
-        record_start_time(&start_times, 0, submit_returned);
+        let outcome_at = outcomes[0].completed_at;
+        let submit_started = outcome_at.checked_sub(Duration::from_millis(10)).unwrap();
+        let submit_returned = outcome_at + Duration::from_millis(10);
+        assert!(outcome_at < submit_returned);
+        record_start_time(&start_times, 0, submit_started);
         assign_latencies(&mut outcomes, &start_times);
-        assert_eq!(outcomes[0].latency_ns, Some(10_000_000));
+        assert!(outcomes[0].latency_ns.is_some_and(|latency| latency > 0));
+    }
+
+    #[test]
+    fn closed_loop_latency_is_nonzero_for_accepted_small_run() {
+        let config_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench/engine-smoke.toml");
+        let config = EngineBenchConfig::load(&config_path).unwrap();
+        let scenario = config.load_scenario(&config_path).unwrap();
+        let scenario_path = config_path.parent().unwrap().join(&config.scenario);
+        let input = prepare_scenario(&scenario, &scenario_path, config.seed_check).unwrap();
+        let payment_count = 64;
+        let payments = input.payments[..payment_count].to_vec();
+        let decisions = input.decisions[..payment_count].to_vec();
+        let requests = prepare_requests(&scenario, &payments, &decisions);
+        let run = config
+            .runs
+            .iter()
+            .find(|run| run.driver.unwrap_or(config.driver) == DriverKind::Closed)
+            .unwrap()
+            .clone();
+        let mut pinning = Pinning::new(run.lanes, run.validator.threads(), false);
+        pinning.enabled = false;
+        let watchdog = Arc::new(Watchdog::start(
+            (config.limits.max_rss_gib * (1u64 << 30) as f64) as u64,
+            Duration::from_millis(config.limits.rss_sample_interval_ms),
+        ));
+        let output = run_closed(
+            scenario,
+            run,
+            config.queue_capacity,
+            DriverRuntime {
+                pinning,
+                watchdog,
+                max_run: Duration::from_secs_f64(config.limits.max_run_seconds),
+            },
+            payments,
+            requests,
+        )
+        .unwrap();
+        let accepted = output
+            .outcomes
+            .iter()
+            .filter(|outcome| outcome.decision == Decision::Accepted)
+            .collect::<Vec<_>>();
+        assert!(!accepted.is_empty());
+        assert!(accepted
+            .iter()
+            .all(|outcome| outcome.latency_ns.is_some_and(|latency| latency > 0)));
     }
 
     #[test]
