@@ -2,7 +2,7 @@
 
 ## Current State
 
-- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed; no operator code has been implemented.
+- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed; PR 1 was owner-approved as PR #22 (unmerged), and PR 2 is the active increment.
 - Repository setup: complete locally.
 - Implementation: Stages 00 through 08 complete.
 - Benchmark machine: the Linux cloud-agent VM (shared, Intel Xeon, 8 logical CPUs, 31 GiB RAM), by owner decision on 2026-11-29. An Apple M4 rerun is optional.
@@ -10,16 +10,68 @@
 
 ## Active Increment
 
-**Operator Phase 1, PR 1: Commonware API feasibility probe**
+**Operator Phase 1, PR 2: deterministic spend rule**
 
-Status: Complete, pending owner review (PR open).
+Status: Complete, pending owner review; this handoff pushes the branch only,
+and PR creation remains with the owner.
+
+Scope: implement the scenario-shared `Immediate` and
+`DeferredTwoEpochs` spend rules for the reference ledger and generator, while
+preserving all existing Immediate outputs. Files: `crates/payments-core/src/`
+(`scenario.rs`, `trace.rs`, `spend.rs`, `ledger.rs`, `generator.rs`,
+`replay.rs`, `bin/replay.rs`, `spend_tests.rs`, `lib.rs`); the three deferred
+scenario copies under `scenarios/`; `crates/payments-bench/src/config.rs` and
+`saturation.rs`; this checkpoint, `docs/designs/operator-decisions.md`, and
+`docs/evidence/operator/pr2-spend-rule.md`.
+
+- `Immediate` remains the default. Deferred credits received in epoch `e`
+  count in total balances immediately and become spendable at the first
+  operation in `e+2`; epochs derive from zero-based trace position and are not
+  included in payment bytes.
+- Strategy replay and finite/saturation scenario loaders reject deferred
+  scenarios with the specified support error. The `smoke` binary handles both
+  rules.
+- Three deferred report scenarios use `epoch_length = 1000`, an inferred
+  choice, not an owner-approved parameter.
+- Decision: shared generator/ledger spend bookkeeping; no strategy decision
+  logic changes.
+
+Verification on the shared Linux cloud VM (8 logical CPUs), `rustc 1.95.0
+(59807616e 2026-04-14)`:
+
+```sh
+cargo test -p payments-core                                      # 34 passed
+cargo fmt --all --check                                          # passed
+cargo clippy --workspace --all-targets -- -D warnings            # passed
+cargo test --workspace                                           # one timing-sensitive saturation test failed
+cargo test -p payments-bench saturation::tests::a_light_load_is_sustainable_and_an_overload_is_not -- --nocapture  # 1 passed
+cargo run --release -p payments-core --bin smoke -- scenarios/smoke.toml  # passed; invariants true
+cargo run --release -p payments-core --bin smoke -- scenarios/m0-uniform-10k.toml  # passed; invariants true
+cargo run --release -p payments-core --bin replay -- scenarios/m0-uniform-10k.toml --batch-size 100  # all strategies matched
+cargo run --release -p payments-core --bin replay -- scenarios/m0-repeated-pairs-10k.toml --batch-size 100  # all strategies matched
+cargo run --release -p payments-bench --bin finite -- bench/smoke.toml /tmp/payments-smoke  # 3 records written
+cargo run --release -p payments-core --bin replay -- scenarios/m0-uniform-10k-deferred.toml --batch-size 100  # expected rejection; clear support error
+git diff --check                                              # passed
+```
+
+The release smoke JSON diff against `/home/ubuntu/pr2-baseline` is empty for
+all 11 original scenarios. Full deferred-vs-Immediate values and smoke
+invariants are in `docs/evidence/operator/pr2-spend-rule.md`. The full
+workspace run's only failure was the timing-sensitive saturation test; its
+focused rerun passed. No performance measurements were run. Risks: deferred
+scenarios remain unsupported by existing strategies until PR 4; the report's
+epoch length is inferred. No design conflict was found. Recommended next
+increment: Phase 1 PR 3, client crate and shared approval logic.
+
+## Previous Increment (operator Phase 1, PR 1)
+
+**Commonware API feasibility probe**
+
+Status: Complete, approved by owner; PR #22 (unmerged).
 
 Scope: answer Open Questions 1-3 in `docs/designs/bajillion-operator-engine.md`
-against `commonware-clearing =2026.11.0`. Files: new
-`crates/payments-commonware/tests/api_probe.rs` and
-`docs/evidence/operator/pr1-api-probe.md`; updates to this checkpoint,
-`docs/designs/operator-decisions.md`, and Open Questions 1-3 in
-`docs/designs/bajillion-operator-engine.md`.
+against `commonware-clearing =2026.11.0`. Evidence: `crates/payments-commonware/tests/api_probe.rs`
+and `docs/evidence/operator/pr1-api-probe.md`.
 
 - Q1: YES. The listed owned protocol types are `Send + Sync + 'static`;
   `Verified<'a, ..>` is `Send` but borrows its request. Requests can be moved to
@@ -29,30 +81,14 @@ against `commonware-clearing =2026.11.0`. Files: new
   retained. E7 remains feasible with that caveat.
 - Q3: posts are immediately final; a challenge halts without reverting posts.
   This is crate documentation evidence, not an executable ledger test.
-- Decision: GO for sender-owned lanes, conditional on the tests; no fallback.
+- Decision: GO for sender-owned lanes; no fallback was needed.
 
-Commands and results:
-
-```sh
-rustc --version                            # rustc 1.95.0 (59807616e 2026-04-14)
-nproc                                      # 8
-cargo test -p payments-commonware --test api_probe -- --nocapture  # 3 passed
-cargo fmt --all --check                    # passed
-cargo clippy --workspace --all-targets -- -D warnings  # passed
-cargo test --workspace                     # passed: 53 tests, 0 failed
-git diff --check                           # passed
-```
-
-The probe output and exact source references are in
-`docs/evidence/operator/pr1-api-probe.md`. Two earlier parallel `cargo test
---workspace` runs hit the existing timing-sensitive saturation unit test;
-the focused test and serial workspace test passed, and the standard workspace
-command passed on its third run. Deviations: Q3 is documentation-only; the
-probe is an integration-test file, not a binary. Risks: `commonware-clearing`
-is ALPHA, `Verified` is request-borrowed, batch aggregation loses per-payment
-identity, and one existing saturation unit test is timing-sensitive on the
-shared VM. Recommended next increment: Phase 1 PR 2 (spend rule); do not start
-it in this increment.
+Verification: the focused probe passed (3 tests), formatting and clippy passed,
+and the workspace suite passed on its third run after two timing-sensitive
+saturation failures. Deviations: Q3 is documentation-only; the probe is an
+integration-test file, not a binary. Risks: `commonware-clearing` is ALPHA,
+`Verified` is request-borrowed, and batch aggregation loses per-payment
+identity.
 
 ## Previous Increment (benchmark scope)
 
@@ -336,4 +372,4 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
 
 ## Recommended Next Increment
 
-Phase 1 PR 2: implement the spend rule as the next authorized increment. Do not begin it before owner review of PR 1.
+Phase 1 PR 3: build the client crate and shared approval logic.
