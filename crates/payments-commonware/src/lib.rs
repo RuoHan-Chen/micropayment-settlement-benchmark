@@ -20,8 +20,11 @@ pub mod approval;
 
 use crate::approval::{
     admit_and_countersign, verify_request, Approved, CloseCheckpoint, Map, SenderState, SignedClose,
+    request_matches,
 };
-use commonware_clearing::bajillion::{Epoch, Flow, Namespace, Row};
+use commonware_clearing::bajillion::{
+    Checkpoint, Close, Epoch, Flow, Matrix, Namespace, Queue, Row, Summary, Withdrawal,
+};
 use commonware_codec::{Encode, EncodeSize};
 use commonware_cryptography::{
     ed25519::{PrivateKey, PublicKey, Signature},
@@ -173,30 +176,44 @@ impl Strategy for BajillionPartial {
         let namespace = &self.namespace;
         let counters = &mut self.counters;
         let mut verified = None;
-        let decision = self.admission.admit_with(payment, || match request {
-            // No request could be formed; the admission policy classifies the payment.
-            None => true,
+        let prepared = match self.admission.prepare_with(payment, || match request {
+            None => Ok(()),
             Some(request) => {
                 counters.requests_verified += 1;
-                verified = verify_request(request, namespace, epoch);
-                verified.is_some()
+                let Some(request_verified) = verify_request(request, namespace, epoch) else {
+                    return Err(Reason::InvalidSignature);
+                };
+                let Some((payer, payee)) = self
+                    .accounts
+                    .get(payment.payer as usize)
+                    .zip(self.accounts.get(payment.payee as usize))
+                else {
+                    return Err(Reason::Malformed);
+                };
+                if !request_matches(request, payer, payee, payment.amount) {
+                    return Err(Reason::RequestMismatch);
+                }
+                verified = Some(request_verified);
+                Ok(())
             }
-        });
-        if decision != Decision::Accepted {
-            return decision;
-        }
+        }) {
+            Ok(prepared) => prepared,
+            Err(decision) => return decision,
+        };
+        let Some(verified) = verified else {
+            self.counters.faults += 1;
+            return Decision::Rejected(Reason::Malformed);
+        };
         let latest = self.latest.get(&payment.payer);
-        let admitted = verified.and_then(|verified| {
-            admit_and_countersign(
-                verified,
-                latest.map(|latest| (&latest.state, &latest.payments)),
-                self.previous
-                    .get(&payment.payer)
-                    .unwrap_or(&self.empty_root),
-                &self.operator,
-                &self.namespace,
-            )
-        });
+        let admitted = admit_and_countersign(
+            verified,
+            latest.map(|latest| (&latest.state, &latest.payments)),
+            self.previous
+                .get(&payment.payer)
+                .unwrap_or(&self.empty_root),
+            &self.operator,
+            &self.namespace,
+        );
         let Some(Approved {
             state,
             payments,
@@ -207,6 +224,7 @@ impl Strategy for BajillionPartial {
             self.counters.faults += 1;
             return Decision::Rejected(Reason::Malformed);
         };
+        self.admission.commit_prepared(prepared);
         self.counters.states_acknowledged += 1;
         self.latest.insert(
             payment.payer,
@@ -218,7 +236,7 @@ impl Strategy for BajillionPartial {
             },
         );
         self.pending += 1;
-        decision
+        Decision::Accepted
     }
 
     fn pending(&self) -> usize {

@@ -7,10 +7,13 @@ use commonware_cryptography::{
 };
 use payments_commonware::approval::{
     admit_and_countersign, assemble_close, check_close, checkpoint_after_close, genesis_checkpoint,
-    verify_request, CloseCheckpoint, Map, SenderState, SignedClose, SignedRequest, FIRST_EPOCH,
-    NAMESPACE_BYTES, OPERATOR_SEED,
+    request_matches, verify_request, CloseCheckpoint, Map, SenderState, SignedClose, SignedRequest,
+    FIRST_EPOCH, NAMESPACE_BYTES, OPERATOR_SEED,
 };
-use payments_core::ledger::{Decision, Reason};
+use payments_core::{
+    ledger::{Decision, Reason},
+    trace::Payment,
+};
 
 #[derive(Default)]
 pub struct BajillionSenderState {
@@ -26,21 +29,17 @@ pub struct BajillionAuthorizer {
     namespace: Namespace,
     operator: PrivateKey,
     empty_root: Digest,
+    accounts: Vec<PublicKey>,
 }
 
 impl BajillionAuthorizer {
-    pub fn new() -> Self {
+    pub fn new(accounts: Vec<PublicKey>) -> Self {
         Self {
             namespace: Namespace::new(NAMESPACE_BYTES),
             operator: PrivateKey::from_seed(OPERATOR_SEED),
             empty_root: Map::empty().root::<Sha256>(),
+            accounts,
         }
-    }
-}
-
-impl Default for BajillionAuthorizer {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -52,13 +51,14 @@ impl Authorizer for BajillionAuthorizer {
     fn authorize(
         &self,
         request: &Self::Request,
+        payment: &Payment,
         epoch: u64,
         sender: &mut Self::SenderState,
-        admit: &mut dyn FnMut(&mut dyn FnMut() -> bool) -> Decision,
+        admit: &mut dyn FnMut(&mut dyn FnMut() -> Result<(), Reason>) -> Decision,
     ) -> Decision {
         let Some(request) = request.as_ref() else {
             let decision = {
-                let mut unverified = || true;
+                let mut unverified = || Ok(());
                 admit(&mut unverified)
             };
             return if decision == Decision::Accepted {
@@ -71,8 +71,23 @@ impl Authorizer for BajillionAuthorizer {
         let mut verified = None;
         let decision = {
             let mut verify = || {
-                verified = verify_request(request, &self.namespace, FIRST_EPOCH + epoch);
-                verified.is_some()
+                let Some(request_verified) =
+                    verify_request(request, &self.namespace, FIRST_EPOCH + epoch)
+                else {
+                    return Err(Reason::InvalidSignature);
+                };
+                let Some((payer, payee)) = self
+                    .accounts
+                    .get(payment.payer as usize)
+                    .zip(self.accounts.get(payment.payee as usize))
+                else {
+                    return Err(Reason::Malformed);
+                };
+                if !request_matches(request, payer, payee, payment.amount) {
+                    return Err(Reason::RequestMismatch);
+                }
+                verified = Some(request_verified);
+                Ok(())
             };
             admit(&mut verify)
         };

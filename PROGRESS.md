@@ -102,6 +102,18 @@ one lane. Evidence: `docs/evidence/operator/pr4-lanes.md`.
 - The PR 4 gate covered lane counts 1, 2, 4, 6, and 8 on uniform,
   repeated-pairs, hot-recipient, and tight-balance scenarios.
 
+PR #25 reviewer follow-up: the engine and legacy adapter bind signed request
+fields to the submitted payer/payee/amount before sequence or balance checks.
+Commonware `Amounts` supports the required exact-one-entry check through
+`len()` and `iter()`. The implementation uses the `Client` public account-key
+list; no new external dependency was needed. Both paths now prepare admission
+before countersigning and commit balances/sequence only on success; a
+post-prepare authorizer rejection leaves them unchanged and counts as a fault.
+Verification: `cargo test -p payments-engine -p payments-commonware` passed
+(10 engine unit, 8 commonware unit, 3 commonware integration tests);
+`cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D
+warnings` passed.
+
 ## Previous Increment (operator Phase 1, PR 3)
 
 **Client crate and shared approval logic**

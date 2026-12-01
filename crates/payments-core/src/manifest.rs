@@ -22,6 +22,7 @@ impl Counts {
             Decision::Accepted => self.accepted += 1,
             Decision::Rejected(Reason::Duplicate) => self.duplicate += 1,
             Decision::Rejected(Reason::InvalidSignature) => self.invalid_signature += 1,
+            Decision::Rejected(Reason::RequestMismatch) => self.malformed += 1,
             Decision::Rejected(Reason::OutOfOrder) => self.out_of_order += 1,
             Decision::Rejected(Reason::InsufficientFunds) => self.insufficient_funds += 1,
             Decision::Rejected(Reason::Malformed) => self.malformed += 1,
