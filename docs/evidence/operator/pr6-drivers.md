@@ -7,7 +7,7 @@ plus one low-rate open-loop point.
 Command:
 
 ```sh
-cargo run --release -p payments-bench --bin engine -- bench/engine-smoke.toml /home/ubuntu/pr6-engine-smoke-v3
+cargo run --release -p payments-bench --bin engine -- bench/engine-smoke.toml /home/ubuntu/pr6-engine-smoke-v4
 ```
 
 The config uses 1,000 accounts, 10,000 deferred payments, 500-payment epochs,
@@ -20,10 +20,10 @@ are correctness-smoke observations, not performance claims:
 
 | Driver | Lanes | Validators | Accepted | Valid | Pinned | Backpressure | p99 (ms) | Settled throughput (accepted/s, finite) | Final queue |
 |---|---:|---:|---:|---|---|---:|---:|---:|---:|
-| closed | 2 | 1 | 9,897 | true | true | 6 | 12.753486 | 36,182.063405 | — |
-| closed | 2 | 0 | 9,897 | true | true | 5 | 12.942766 | 18,310.718902 | — |
-| open | 1 | 0 | 792 | true | true | 0 | 1.424834 | — | 0 |
-| closed | 1 | 0 | 9,897 | true | true | 0 | 12.765507 | 12,677.321001 | — |
+| closed | 2 | 1 | 9,897 | true | true | 5 | 13.009103 | 35,839.761350 | — |
+| closed | 2 | 0 | 9,897 | true | true | 6 | 13.256850 | 18,435.417435 | — |
+| open | 1 | 0 | 792 | true | true | 0 | 0.250569 | — | 0 |
+| closed | 1 | 0 | 9,897 | true | true | 0 | 13.075580 | 12,560.412704 | — |
 
 All four records matched every answer-key decision and reference balance and
 reported `EngineReport.valid = true`. All four records were pinned. The open
@@ -39,5 +39,14 @@ includes shutdown, final close assembly, and validation, and
 closed-loop rates are finite-completion measurements, never
 sustainable-throughput claims. Open-loop latency remains measured from
 scheduled arrival.
+
+At the start of `run_bench`, only `records.jsonl` and `records.csv` are
+truncated. A warmup-limit regression seeds those files and unrelated
+`bench.toml`/text files, then confirms an early error leaves the record files
+empty and preserves the unrelated contents.
+
+The v4 release smoke wrote four valid records; the open-loop record's final
+queue was zero and all four Amendment 1 flags passed. These are bounded
+correctness-smoke observations only, not performance claims.
 
 No PR 7 experiments were run and no results were written under `results/`.

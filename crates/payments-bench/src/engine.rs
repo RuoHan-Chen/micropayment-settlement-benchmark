@@ -726,6 +726,9 @@ fn create_engine(
     pinning: &Pinning,
     sinks: Vec<Box<dyn OutcomeSink>>,
 ) -> Result<BajillionEngine, String> {
+    let accounts = Client::new(&scenario, Namespace::new(NAMESPACE_BYTES))
+        .accounts()
+        .to_vec();
     Engine::new(
         EngineConfig {
             lanes: run.lanes,
@@ -734,7 +737,7 @@ fn create_engine(
             on_thread_start: pinning.thread_hook(),
             validator: run.validator.engine_mode(),
         },
-        BajillionAuthorizer::new(),
+        BajillionAuthorizer::new(accounts),
         sinks,
         BajillionSettler::new(),
         BajillionValidator::new(),
@@ -1597,6 +1600,7 @@ pub fn run_bench(
     config_path: &Path,
     output: &Path,
 ) -> Result<bool, Box<dyn Error>> {
+    write_records::<EngineRecord>(output, "records", &[])?;
     let scenario = config.load_scenario(config_path)?;
     let watchdog = Arc::new(Watchdog::start(
         (config.limits.max_rss_gib * (1u64 << 30) as f64) as u64,
@@ -1963,9 +1967,34 @@ final_queue_limit = 0.01
             "payments-engine-warmup-limit-{}-{nonce}",
             std::process::id()
         ));
+        std::fs::create_dir_all(&output).unwrap();
+        std::fs::write(
+            output.join("records.jsonl"),
+            "{\"bench\":\"stale\",\"valid\":true}\n",
+        )
+        .unwrap();
+        std::fs::write(output.join("records.csv"), "bench,valid\nstale,true\n").unwrap();
+        std::fs::write(output.join("bench.toml"), "preserve this config\n").unwrap();
+        std::fs::write(output.join("keep.txt"), "preserve this file\n").unwrap();
+
         let error = run_bench(&config, &config_path, &output).unwrap_err();
         assert!(error.to_string().contains("time_limit"));
-        assert!(!output.join("records.jsonl").exists());
-        assert!(!output.exists());
+        assert_eq!(
+            std::fs::read_to_string(output.join("records.jsonl")).unwrap(),
+            ""
+        );
+        assert_eq!(
+            std::fs::read_to_string(output.join("records.csv")).unwrap(),
+            ""
+        );
+        assert_eq!(
+            std::fs::read_to_string(output.join("bench.toml")).unwrap(),
+            "preserve this config\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(output.join("keep.txt")).unwrap(),
+            "preserve this file\n"
+        );
+        std::fs::remove_dir_all(output).unwrap();
     }
 }
