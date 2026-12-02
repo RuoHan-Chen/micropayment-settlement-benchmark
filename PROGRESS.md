@@ -2,31 +2,206 @@
 
 ## Current State
 
-- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed; PRs 1–6 (#22–#27) and the paper reference (#28) were merged to `main` on 2026-12-01; PR 7 (experiments) is open, PR 8 pre-authorized.
-- Repository setup: complete locally.
-- Implementation: Stages 00 through 08 complete.
-- Benchmark machine: the Linux cloud-agent VM (shared, Intel Xeon, 8 logical CPUs, 31 GiB RAM), by owner decision on 2026-11-29. An Apple M4 rerun is optional.
-- The 12-PR core benchmark stack (#3, #4, #7, #8, #10-#15, #19, #20) was merged to `main` on 2026-12-01. Side experiments #16-#18 and unrelated PRs #6/#9 remain unmerged.
+Handoff snapshot, 2026-12-01. Every number below is a shared Linux cloud-agent VM measurement (Intel Xeon, 8 logical CPUs, 31 GiB RAM).
+
+- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed.
+- Merged to `main`: operator PRs 1–6 (#22–#27), the paper reference (#28), PR 7 experiments (#29) and PR 8 report (#30). The 12-PR core benchmark stack (#3, #4, #7, #8, #10–#15, #19, #20) was merged on 2026-12-01. Side experiments #16–#18 and unrelated PRs #6/#9 remain unmerged (E6 copies #16/#18's records; do not merge them).
+- Benchmark machine: the Linux VM, by owner decision on 2026-11-29. An Apple M4 rerun is optional.
+
+### Open PRs awaiting owner review (none merged; never merge without the owner's say-so)
+
+| PR | Branch | Base | Content |
+|---|---|---|---|
+| #31 | `devin/operator-report-corrections` | `main` | Docs-only report corrections after the owner's reviewer (approval-only labels, 4.0x end-to-end lead, E2a/E10/E4 wording, talk order) |
+| #32 | `devin/operator-pr9-hot-payer` | `main` | PR 9: `HotPayer` workload, per-lane counts/busy time, E5 |
+| #33 | `devin/operator-e4-rerun` | #32's branch | E4 rerun: per-lane credit-wait, per-epoch handoff/credit timing, seeded `shuffle_rates`, L6 adds 42,000/s; results |
+| #34 | `devin/operator-pr10-e6` | #33's branch | PR 10 part 1: E6 from recorded PR #16/#18 results (no runs) |
+
+Merge order: #32, then #33, then #34 (each retargets to `main` as its base merges). #31 is independent of the stack, but it also edits `PROGRESS.md`, so expect a small `PROGRESS.md` conflict with whichever merges second. All checks (Devin Review) passed on every open PR at the time of writing.
+
+### Results so far (detail in `docs/evidence/operator/*.md`; one command regenerates everything: `python3 scripts/analyze_operator.py results/linux-smoke/operator results/linux-smoke/operator/analysis`)
+
+- E2: approval-only speedup 5.75x at 6 lanes on uniform (closed loop, validation deferred); repeated pairs is limited by `sender % L` imbalance across only 100 senders.
+- E10: end-to-end 50,142 settled/s with 3 lanes + 3 validators, 4.0x the old operator's 12,547/s (six worker threads).
+- E5 (#32): the busiest lane caps throughput (hot lane 97–99% busy). The payment-count prediction is refuted (measured 0.67–0.85 of predicted), because Commonware's `admit` is O(distinct receivers this epoch) for the sender. A busy-time model fits within 3–6% (post hoc).
+- E4 rerun (#33): highest sustainable rate 21,000/s at L=4 (PR 7's 42,000/s gives 1/5 here), 52,000/s at L=6 (42,000/s 4/5; 31,000/s only 2/5). R1, R2, R3, R5 confirmed; R4 refuted. Low-rate failures are a slow lane (handoff skew 17–30 ms) with no credit waiting; the cause (VM thread stalls) is inferred, not measured.
+- E6 (#34): uniform throughput through final close confirmed (2 lanes + 2 validators 36,500/s = 1.06x PR #18; 4 lanes + 2 validators 1.70x). Repeated pairs not shown; p99 not comparable.
+
+### Remaining work, in order
+
+1. **E7 (rest of PR 10), deferred by the owner until the usage quota resets.** Design: one signed request covering k = 1, 4, 16, 64 logical payments; prediction "CPU per payment falls at least 4x at k = 16", measured against the most value unproven at once. Commit the predictions before any run.
+   - `payments-client::Client::prepare` builds one `Map::new([(receiver, amount)])` per request, `payments-bench` engine prepares one request per payment, and `Authorizer::authorize` admits one payment per request. All three need a k-payment path.
+   - Commonware can sign one state with an aggregated `k * amount` entry to one receiver, but that loses per-payment identity, duplicate detection and per-payment funds checks (`docs/evidence/operator/pr1-api-probe.md`). E7 must state this caveat.
+2. **Operator report update** (after #31 merges): replace the E4 section with the rerun's results, and add E5, E6 and (later) E7 to `docs/operator-report.md`.
+3. **Claims index:** `report/linux-smoke/claims.csv` has no rows for any operator experiment (E1–E10). Add them all in one pass, citing raw records and config snapshots.
+4. **Follow-up hardening from PR #27's late review (escalated on #27):**
+   - queue samples in `run_open` undercount arrivals due during an enqueue batch;
+   - `slope_with_upper_bound` uses a normal quantile, so it is too tight for few samples;
+   - `scripts/build_report.py` drops censored p99 runs from medians and guesses config paths;
+   - setup does not poll the memory watchdog between trace preparation and signing;
+   - no 4-lane cap on an Apple M4.
+   After fixing the first two, recheck the E3/E4/E4r pass verdicts.
+5. **PR 11 (optional, about 2 h):** robustness tests (malformed input, lane panic, shutdown, randomized lane-count parity).
+6. **Not in the plan, owner to decide:** sharding settlement (E4/E10 show the single settlement thread is the next limit); an E5 chart series for the post-hoc model; per-run VM steal time to test the E4 slow-lane hypothesis.
+
+### Practical notes for the next session
+
+- Run benchmarks one at a time and do not compile or test during a run (it adds noise). An open-loop point takes about 2.75 min including setup (building and signing about 1M requests); E4r took 1 h 35 min (L4) and 2 h 33 min (L6).
+- `EngineBenchConfig::validate` caps `max_run_seconds` at 120 s; keep that bound.
+- Commit code before running so records carry a clean commit; commit predictions before any run.
+- Every PR description in this project uses sections 1–6 (summary with files, line counts, commits and base; what and why; data flow; important code; concepts; weaknesses/risks/results), followed by the repo template.
+- Changing repository visibility failed with HTTP 403 from the integration; the owner must do it in GitHub settings.
 
 ## Active Increment
 
-**Operator report corrections (requested by the owner's reviewer after Phase 3; not a plan increment)**
+E7 (operator PR 10, part 2) is next, but it is on hold until the owner authorizes it; see "Remaining work" above.
 
-Docs only; no measured numbers change. `docs/operator-report.md`, `docs/evidence/operator/e2-scaling.md` and `e4-latency.md` now: label E2 rates as approval only and lead with E10's end-to-end 50,142/s at (3, 3), 4.0× E1's 12,547/s with validator using six threads; state no stable sustainable rate at L=4 (21,000/s 2/5, 35,000/s 0/5, 42,000/s 5/5, ascending order); call E2a probably slower rather than refuted (intervals overlap ±10%); limit E10's support to (4, 2); mark closed-loop p99 as queue wait, not latency; add a talk order. Verification: every changed number checked against `results/linux-smoke/operator/analysis/summary.json` and the raw E2/E4/E10 records. Next: a shuffled-order E4 rerun (owner-approved) after PR 9's E5 runs.
+## Previous Increment (operator Phase 4, E4 rerun instrumentation)
 
-**Operator Phase 3, PR 8: write-up**
+Status at the time (the run and analysis followed; see "E4 rerun execution" below): implementation and local verification complete on
+`devin/operator-e4-rerun`. The predictions file was copied byte-for-byte from
+`/home/ubuntu/drafts/e4r-predictions.md` (SHA-256
+`66cf76d1bee61fc2da1148b8879f07aa1e220015b697776a1f8bdff2beb6fd43`) and
+committed alone as `12b9049`.
 
-Status: Merged (#30) after the owner's Phase 3 review.
+Scope: instrument per-lane deferred-credit wait and per-epoch lane handoff /
+credits-publication times; export these to engine records with the epoch arrays
+JSONL-only; add opt-in seeded shuffling of flattened `(run, rate)` points;
+create and validate the E4r L4/L6 configs. The L6 grid includes 42,000/s.
+No E4r experiment was run.
 
-Scope: new `docs/operator-report.md`, the class-facing summary of PR 7: findings E1–E4 and E8–E10 with figures, a predictions scorecard, trade-offs, caveats, and status-report material following the design's mapping table. Every number is copied from `results/linux-smoke/operator/analysis/summary.json` or the PR 7 results notes. Existing reports (`docs/report.md`, `docs/class-report.md`, `docs/protocol-comparison.md`, `docs/review.md`) are untouched. No code, record or figure changed.
+Assumptions: a single `Instant` is created in the engine and copied to lane and
+settlement threads; handoff times include each lane's terminal handoff; credit
+timestamps are indexed by sequential epoch; `shuffle_rates` defaults to false
+so existing configs retain their old order and `order_index` behavior.
+
+Verification commands and results:
+
+```sh
+cargo fmt --all --check  # passed
+cargo clippy --workspace --all-targets -- -D warnings  # passed
+cargo test -p payments-engine -p payments-bench -- --test-threads=1  # 49 passed: 28 bench, 21 engine
+cargo run --release -p payments-bench --bin engine -- bench/engine-smoke.toml /tmp/e4r-engine-smoke  # 4/4 valid
+```
+
+The smoke record had `lane_backpressure_wait_seconds=[0.0, 0.004322588]`;
+truncated `epoch_handoff_ms` was
+`[[12.245892, 25.203189, 38.307311, 50.857288],
+[13.742596, 25.440976, 36.691655, 48.721622]]`; truncated
+`epoch_credits_ms` was
+`[15.837915, 27.330782, 40.33156, 52.79081, 65.556302, 79.419471,
+92.337626, 105.308227]`. CSV contained the lane wait field and omitted both
+epoch arrays. These smoke values are correctness evidence, not
+performance measurements.
+
+Deviation: the first format check required `cargo fmt --all`; the first clippy
+attempt flagged the new output-writer test being placed before later items.
+The test was moved after the writer helpers, then final fmt, clippy, package
+tests, and smoke checks passed. No E4r rate run, analysis, or raw-result edit
+was performed.
+
+Recommended next increment: owner review, then an explicitly authorized E4r
+run and analysis on the shared Linux VM.
+
+## Previous Increment (operator Phase 4, PR 9 implementation)
+
+**Operator Phase 4, PR 9: hot-payer workload and E5 metrics**
+
+Status: Implementation and local verification complete on `devin/operator-pr9-hot-payer`; implementation commit `437eebb`. The six owner-authored E5 scenario/config files were committed unchanged as `7ca6a1a`.
+
+Scope: add `Workload::HotPayer` with matching validation and deterministic generation, test hot-payer ledger/replay invariants and share, expose per-lane submission counts and processing time in `EngineReport` and engine records, and validate the three E5 configs. Existing workloads must retain byte-identical traces. No E5 engine experiment is authorized in this increment.
+
+Assumptions: `hot_share_ppm` selects the hot-payer branch, while uniform fallback may also select a hot payer; the 100K share test uses one hot payer among 10,000 accounts so that fallback contribution is negligible. Lane busy time measures submission processing and excludes lane-queue receive and credit-delivery waits.
+
+Verification commands and results:
+
+```sh
+cargo fmt --all --check  # passed
+cargo clippy --workspace --all-targets -- -D warnings  # passed
+cargo test --workspace -- --test-threads=1  # passed: 105 tests, 0 failed on final run
+cargo run --release -p payments-core --bin smoke -- scenarios/smoke.toml  # 96 accepted, 4 rejected; invariants passed
+cargo run --release -p payments-core --bin smoke -- scenarios/m0-uniform-10k.toml  # 9,908 accepted, 92 rejected; invariants passed
+cargo run --release -p payments-core --bin replay -- scenarios/m0-uniform-10k.toml --batch-size 100  # all 3 strategies matched
+cargo run --release -p payments-core --bin replay -- scenarios/m0-repeated-pairs-10k.toml --batch-size 100  # all 3 strategies matched
+cargo run --release -p payments-bench --bin finite -- bench/smoke.toml /tmp/pr9-finite-smoke  # 3/3 records valid
+cargo run --release -p payments-bench --bin engine -- bench/engine-smoke.toml /tmp/pr9-engine-smoke  # 4/4 records valid
+cargo run --release -p payments-core --bin smoke -- scenarios/e5-hot-payer-50-400k-deferred.toml  # 396,018 accepted, 3,982 rejected; invariants passed
+python3 scripts/build_report.py results/linux-smoke /tmp/pr9-report-out  # 574 claims written
+```
+
+The release finite and engine smokes ran on the shared Linux VM (8 logical
+CPUs, 31.3 GiB RAM) after commit `437eebb` with a clean worktree. The engine
+smoke per-lane submissions were: closed L=2/V=1 `[4972, 5028]`, closed
+L=2/V=0 `[4972, 5028]`, open L=1/V=0 `[800]`, and closed L=1/V=0 `[10000]`.
+For the first record, `lane_busy_seconds` was `[0.265989796, 0.249854058]`,
+`lane_busy_fraction` was `[0.9628067806495054, 0.9044000365156669]`, and
+`wall_seconds` was `0.27626498`; all three fields were present in CSV.
+These are bounded correctness smokes, not performance claims. The 400K E5
+scenario was run only through the core ledger smoke, not the engine.
+
+The first workspace run exposed the zero-payment replay property failure; the
+same minimized case was reproduced on `origin/main` at `09c3506`, so it
+predates PR 9. The generated Proptest regression file was removed rather than
+committed. A subsequent workspace run hit the timing-sensitive saturation
+test once; it passed in isolation and in the final full-workspace run (105
+tests passed). No test was changed to suppress either failure.
+
+Recommended next increment: owner review of the completed PR 9 E5 experiment
+and analysis.
+
+### PR 9 E5 run and analysis
+
+Status: Complete on `devin/operator-pr9-hot-payer`. The E5-50 cap is 120 s,
+the existing engine validation maximum; no harness bound or measurement
+window changed. The 10% and 25% runs were recorded at `5cfcb23`; E5-50 ran
+cleanly at `534a0b1`. Raw records are in commit `61aabde`.
+
+Commands (run serially on the shared Linux cloud VM, Intel Xeon, 8 logical
+CPUs, 31 GiB RAM; logs are under `/home/ubuntu/pr9-logs/`):
+
+```sh
+cargo run --release -p payments-bench --bin engine -- bench/e5-hot-payer-10.toml results/linux-smoke/operator/e5-hot-payer-10  # 15/15 valid; 1,024.21 s command wall
+cargo run --release -p payments-bench --bin engine -- bench/e5-hot-payer-25.toml results/linux-smoke/operator/e5-hot-payer-25  # 15/15 valid; 1,339.05 s command wall
+cargo run --release -p payments-bench --bin engine -- bench/e5-hot-payer-50.toml results/linux-smoke/operator/e5-hot-payer-50  # 15/15 valid; 2,270.82 s command wall
+python3 scripts/analyze_operator.py results/linux-smoke/operator results/linux-smoke/operator/analysis  # wrote summary.json and E5 figure
+```
+
+All 45 records are valid, `dirty_worktree=false`, have no limit reason, and
+match balances and decisions. Per-record `wall_seconds` min/median/max and
+maximum `peak_rss_bytes`:
+
+| Share | `wall_seconds` min / median / max | Peak RSS |
+|---|---|---:|
+| E5-10 | 6.972605619 / 9.083050065 / 25.226502633 | 1,037,316,096 bytes |
+| E5-25 | 17.068231436 / 19.201108434 / 39.534270383 | 979,464,192 bytes |
+| E5-50 | 47.504256174 / 49.660895399 / 59.315412790 | 875,245,568 bytes |
+
+The E5-50 watchdog also observed peak process-group RSS of 875,245,568 bytes
+and zero swap growth. No raw result file exceeded 20 MiB. The analysis script
+was copied unchanged from `/home/ubuntu/pr7-e4/analyze_operator_pr9.py`;
+`summary.json` reports `"E5": { "confirmed": false, ... }`.
+
+Deviation: the original 60 s E5-50 attempt stopped at
+`warmup 0 hit limit: time_limit` (log
+`/home/ubuntu/pr9-logs/e5-hot-payer-50-60s.log`). A temporary 300 s config was
+rejected before execution because the engine validation maximum is 120 s; no
+harness change was made. The owner then authorized 120 s, and the run above
+passed. Initial E5-10/25 runs had dirty metadata because their result
+directories were untracked; they were replaced by the clean runs above and
+their logs retained with the `-unclean` suffix. The local result exclusions
+were removed before staging the raw records.
+
+### Operator Phase 3, PR 8: write-up
+
+Status: Complete, merged with PR 7 (#29) as PR #30.
+
+Scope: `docs/operator-report.md`, the class-facing summary of PR 7 findings E1–E4 and E8–E10 with figures, a predictions scorecard, trade-offs, caveats, and status-report material. Every number is copied from `results/linux-smoke/operator/analysis/summary.json` or the PR 7 results notes. Existing reports (`docs/report.md`, `docs/class-report.md`, `docs/protocol-comparison.md`, `docs/review.md`) are untouched.
 
 Verification: every figure link in the report resolves to a file under `results/linux-smoke/operator/analysis/`; `git diff --check` passed.
 
-Recommended next increment: owner review of Phase 3 (PRs #29 and this one); then Phase 4, PR 9 (hot-payer workload and E5).
-
 ### Operator Phase 3, PR 7: experiments
 
-Status: Merged (#29).
+Status: Complete, merged as PR #29.
 
 Scope: predictions committed first (`docs/evidence/operator/pr7-predictions.md`, commits `112daea` and `3d840de`, before any run), then E1, E2, E3, E4, E9, E10 runs and the E8 projection, one analysis script, figures and one results note per experiment (`docs/evidence/operator/e*.md`). Harness additions: saturation `fixed_rates`, perf FIFO control around the closed-loop timed region (`scripts/profile_engine.sh`), engine-only 120 s run cap. No existing report, record or figure was rewritten.
 
@@ -51,18 +226,18 @@ Results (medians; closed-loop rates are finite-trace completion, not sustainable
 | # | Verdict | Key numbers |
 |---|---|---|
 | E1 | Close to prediction | Old adapter operator-only 20,980/s uniform, 21,927/s repeated pairs; with validator 12,547/s and 20,385/s |
-| E2 | (a) probably slower (interval overlaps the ±10% band), (b) and (c) confirmed; rates are approval only | Uniform 18,336 → 37,344 → 70,692 → 105,427/s at L = 1, 2, 4, 6 (3.86× at L=4); repeated pairs 3.55× at L=4; L=1 is 0.87× E1; p99 L4/L1 1.10× |
+| E2 | (a) refuted, (b) and (c) confirmed | Uniform 18,336 → 37,344 → 70,692 → 105,427/s at L = 1, 2, 4, 6 (3.86× at L=4); repeated pairs 3.55× at L=4; L=1 is 0.87× E1; p99 L4/L1 1.10× |
 | E3 | Confirmed at 2,000–8,000/s, refuted at 12,000/s | Inline close p99 32–34 ms; engine 0.3–2.4 ms up to 8,000/s, ~70 ms at 12,000/s |
-| E4 | Not shown at L=4; shown at L=6 | L=4 is non-monotonic (21,000/s 2/5, 35,000/s 0/5, 42,000/s 5/5), so no stable rate is claimed; L=6 passes 4/5 at 31,000/s; failures follow settlement backpressure (corrected after review) |
+| E4 | Confirmed | Highest sustainable grid rate 42,000/s at L=4, 31,000/s at L=6; failures follow settlement backpressure |
 | E9 | Confirmed | Signature work 86.2% (L=1) and 90.7% (L=4); largest shared symbol `malloc` 0.32% |
-| E10 | Supported only at (4, 2); (2, 2) and (3, 3) are lane-limited and do not test the cap | (4, 2): 72,976/s approval, 58,562/s through the final close, 70 closes backlog |
+| E10 | Confirmed by the test; only (4, 2) is validator-limited | (4, 2): 72,976/s approval, 58,562/s through the final close, 70 closes backlog |
 | E8 | Projection | ≈ 57 lane cores, or ≈ 97 cores of total process CPU, for 1M approvals/s |
 
 Deviations: 400,000-payment traces instead of 1M, to fit the harness time limit (recorded before any run); the engine run cap raised to 120 s for E4, because deferred validation runs inside shutdown (E4 L4's first attempt stopped in warmup at 60 s with no records); E4 rates ran in ascending order within each repetition; the old adapter uses `Immediate` while the engine uses `DeferredTwoEpochs` (identical decisions on every compared trace).
 
 Risks: shared VM noise (E3 at 12,000/s, E4's non-monotonic L=4 curve); single profile per lane count; the causes of E2a's 13% gap and of E4's 35,000/s failures are unmeasured; settlement is a single thread and is the next bottleneck.
 
-Recommended next increment: Operator Phase 3, PR 8: `docs/operator-report.md` and status-report material, then stop for the owner's Phase 3 review.
+Recommended next increment at the time: Operator Phase 3, PR 8: `docs/operator-report.md` and status-report material.
 
 ## Previous Increment (operator Phase 2, PR 5)
 
@@ -524,6 +699,28 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
 - At the initial PR 7 validation gate, no E1–E10 experiment configuration had been run. The bounded smoke checks above and the one guarded L=1 timing attempt were the only scenario runs.
 - E4 L4 stopped at `warmup 0 hit limit: time_limit` after 608.79 s with no records. Open-loop `execution_seconds` includes `worker.join()`, so deferred epoch-ordered validation of the whole offered trace runs inside shutdown: 63,000/s × 25 s is 1.575M payments (about 1,575 closes), requiring roughly 50 s at 30k rows/s beyond the measurement window. The fix raises only the engine harness run cap to 120 s; finite/saturation stay at 60 s, and measurement windows and memory/swap watchdogs are unchanged.
 
+## E4 rerun execution
+
+- Ran serially on the shared Linux VM (8 logical CPUs). Logs: `/home/ubuntu/pr9-logs/e4r-latency-L4.log` and `/home/ubuntu/pr9-logs/e4r-latency-L6.log`.
+- L4 command: `cargo run --release -p payments-bench --bin engine -- bench/e4r-latency-L4.toml results/linux-smoke/operator/e4r-latency-L4`. Wall time 5,712.41 s; 30/30 valid; peak RSS 3,869,556,736 bytes; no limit reasons; swap growth 0 bytes.
+- L6 command: `cargo run --release -p payments-bench --bin engine -- bench/e4r-latency-L6.toml results/linux-smoke/operator/e4r-latency-L6`. Wall time 9,156.10 s; 35/35 valid; peak RSS 5,756,039,168 bytes; no limit reasons; swap growth 0 bytes.
+- All records carry commit `255110c9cb333e98bd7b874f05c25693219721f3` and `dirty_worktree=false`. Repetition 0 order (`order_index` → offered payments/s): L4 `0→49,000; 1→63,000; 2→42,000; 3→21,000; 4→35,000; 5→56,000`; L6 `0→94,000; 1→42,000; 2→63,000; 3→84,000; 4→52,000; 5→73,000; 6→31,000`.
+- No point hit `time_limit`; no invalid records, RSS limit, swap limit, or crash occurred. Temporary local exclusions kept result paths out of worktree metadata during each run and were removed before staging. No analysis was generated.
+- Risk: the raw E4r records have not yet been analyzed. Recommended next increment: owner-written analysis and review of these records, then the next owner-authorized operator increment.
+
 ## Recommended Next Increment
 
-Owner review of Phase 3; then Operator Phase 4, PR 9: hot-payer workload and E5.
+Owner analysis and review of the E4r raw records; then the next
+owner-authorized operator increment.
+- Analysis: `python3 scripts/analyze_operator.py results/linux-smoke/operator results/linux-smoke/operator/analysis` adds the `E4r` block and `e4r-shuffled.png`; all other `summary.json` blocks are unchanged. Results note: `docs/evidence/operator/e4r-latency.md`.
+- Results: R1, R2, R3 and R5 confirmed; R4 refuted. Highest sustainable rate is 21,000/s at L=4 (PR 7's 42,000/s did not reproduce: 1/5) and 52,000/s at L=6 (42,000/s also 4/5; 31,000/s only 2/5). Low-rate failures are mostly a slow lane (skew p99 17–30 ms) with no credit waiting, the late lane varying; this is attributed by inference to per-thread stalls on the shared VM.
+- Risks: the slow-lane cause is not measured; per-run VM steal time is not recorded. `docs/operator-report.md` E4 text (PR #31) still reflects PR 7's runs and needs an update once both PRs merge.
+- Recommended next increment: owner review, then PR 10 (E6 and E7).
+
+## Operator Phase 4, PR 10 (E6 only; E7 deferred by owner)
+
+- Owner decision (2026-12-01): do only E6 now; E7 waits for the quota reset.
+- No benchmark runs. Copied PR #16 (`f679d5c`) and PR #18 (`84cf890`) records to `results/linux-smoke/operator/e6-prior/`; added `e6()` to `scripts/analyze_operator.py`. Running `python3 scripts/analyze_operator.py results/linux-smoke/operator results/linux-smoke/operator/analysis` adds block `E6`; all other blocks are unchanged. Medians reproduce PR #16/#18's published values (31,371.99/s, 34,500.79/s, p99 392.52/229.19 µs).
+- Result (`docs/evidence/operator/e6-prior-comparison.md`): uniform throughput through final close confirmed (2 lanes + 2 validators 36,500/s = 1.06× PR #18; 4 lanes + 2 validators 58,562/s = 1.70×). Repeated pairs not shown (deferred validation 54,960/s < PR #18 61,920/s). p99 not tested (metrics differ).
+- Risks: separate, unpaired runs with different trace sizes, spend rules and thread counts.
+- Recommended next increment: E7 (safety dial), after the owner's go-ahead.

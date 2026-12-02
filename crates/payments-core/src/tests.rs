@@ -215,6 +215,10 @@ fn traces_are_correct_and_deterministic_at_all_sizes_and_workloads() {
                 recipients: 3,
                 hot_share_ppm: 800_000,
             },
+            Workload::HotPayer {
+                payers: 3,
+                hot_share_ppm: 800_000,
+            },
         ] {
             let scenario = scenario(17, 128, payments, workload);
             let first = check_size_scenario(&scenario);
@@ -312,4 +316,68 @@ fn hot_recipient_sends_the_configured_share_to_the_hot_payees() {
         hot_share_ppm: 800_000,
     };
     assert!(invalid.validate().is_err());
+}
+
+#[test]
+fn hot_payer_trace_satisfies_ledger_invariants() {
+    let scenario = scenario(
+        23,
+        128,
+        10_000,
+        Workload::HotPayer {
+            payers: 3,
+            hot_share_ppm: 800_000,
+        },
+    );
+    let run = check_size_scenario(&scenario);
+    assert_eq!(run.counts.total(), scenario.payments);
+}
+
+#[test]
+fn hot_payer_share_is_within_one_percentage_point() {
+    let scenario = scenario(
+        21,
+        10_000,
+        100_000,
+        Workload::HotPayer {
+            payers: 1,
+            hot_share_ppm: 500_000,
+        },
+    );
+    let trace: Vec<Payment> = TraceGenerator::new(&scenario).collect();
+    let hot = trace.iter().filter(|payment| payment.payer == 0).count();
+    assert!(
+        (49_000..=51_000).contains(&hot),
+        "{hot} payments from hot payers"
+    );
+}
+
+#[test]
+fn invalid_hot_payer_parameters_are_rejected() {
+    let mut scenario = scenario(
+        24,
+        10,
+        0,
+        Workload::HotPayer {
+            payers: 1,
+            hot_share_ppm: 500_000,
+        },
+    );
+    scenario.validate().unwrap();
+
+    scenario.workload = Workload::HotPayer {
+        payers: 0,
+        hot_share_ppm: 500_000,
+    };
+    assert!(scenario.validate().is_err());
+    scenario.workload = Workload::HotPayer {
+        payers: 10,
+        hot_share_ppm: 500_000,
+    };
+    assert!(scenario.validate().is_err());
+    scenario.workload = Workload::HotPayer {
+        payers: 1,
+        hot_share_ppm: 1_000_001,
+    };
+    assert!(scenario.validate().is_err());
 }

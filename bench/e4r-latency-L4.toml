@@ -1,0 +1,28 @@
+# E4 rerun predictions: docs/evidence/operator/e4r-predictions.md
+# Operator PR 7, E4 at L=4: open-loop latency under load. Rates follow the pre-committed rule in
+# docs/evidence/operator/pr7-predictions.md: {0.3, 0.5, 0.6, 0.7, 0.8, 0.9} x the E2 median uniform
+# rate at L=4 (70692/s), rounded down to 1,000/s.
+name = "e4r-latency-L4"
+scenario = "../scenarios/e4-uniform-stream-L4-deferred.toml"
+driver = "open"
+runs = [
+  { lanes = 4, validator = "deferred" },
+]
+repetitions = 5
+warmup = 1
+seed_check = true
+queue_capacity = 256
+offered_rates = [21000.0, 35000.0, 42000.0, 49000.0, 56000.0, 63000.0]
+shuffle_rates = true
+warmup_seconds = 5.0
+measure_seconds = 20.0
+queue_sample_interval_ms = 100
+p99_limit_ms = 10.0
+final_window_fraction = 0.25
+queue_slope_tolerance = 0.001
+final_queue_limit = 0.01
+
+[limits]
+max_rss_gib = 12.0
+max_run_seconds = 120.0
+rss_sample_interval_ms = 100

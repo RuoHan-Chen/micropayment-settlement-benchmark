@@ -351,6 +351,14 @@ fn lane_count_parity() {
             },
             5_003,
         ),
+        (
+            "hot_payer",
+            Workload::HotPayer {
+                payers: 10,
+                hot_share_ppm: 800_000,
+            },
+            5_003,
+        ),
     ];
     let mut scenarios = workloads
         .into_iter()
@@ -365,6 +373,8 @@ fn lane_count_parity() {
 
     for (name, scenario) in scenarios {
         let (payments, decisions, balances, counts) = reference(&scenario);
+        assert!(counts.rejected() > 0);
+        assert_eq!(counts.total(), scenario.payments);
         if name == "tight_balance" {
             let mut immediate = scenario.clone();
             immediate.spend_rule = SpendRule::Immediate;
@@ -383,6 +393,19 @@ fn lane_count_parity() {
             );
             assert_eq!(report.faults, 0);
             assert_eq!(report.acknowledged, counts.accepted);
+            assert_eq!(report.lane_payments.iter().sum::<u64>(), scenario.payments);
+            assert_eq!(report.lane_payments.len(), lanes);
+            assert_eq!(report.lane_busy_ns.len(), lanes);
+            for (&lane_payments, &lane_busy_ns) in
+                report.lane_payments.iter().zip(&report.lane_busy_ns)
+            {
+                if lane_payments > 0 {
+                    assert!(
+                        lane_busy_ns > 0,
+                        "lane with {lane_payments} submissions had no busy time"
+                    );
+                }
+            }
             let lane_counts = (report.verified, report.acknowledged);
             if let Some(previous) = previous_counts {
                 assert_eq!(lane_counts, previous);
@@ -533,6 +556,7 @@ fn one_lane_immediate_equals_old_adapter() {
         assert_eq!(report.balances, adapter.settled_balances());
         assert_eq!(engine_closes, adapter_closes);
         assert!(report.valid);
+        assert_eq!(report.lane_backpressure_wait_ns, vec![0]);
     }
 }
 
@@ -922,6 +946,8 @@ fn settlement_behind_lane_waits_and_counts() {
     engine.end_epoch(2).unwrap();
     let report = engine.shutdown().unwrap();
     assert!(report.backpressure_events >= 1);
+    assert_eq!(report.lane_backpressure_wait_ns.len(), 1);
+    assert!(report.lane_backpressure_wait_ns[0] > 0);
     assert_eq!(report.balances, balances);
     assert!(report.valid);
     assert_eq!(
@@ -948,6 +974,29 @@ fn normal_run_no_backpressure() {
         expected_groups(&payments, &decisions)
     );
     assert_eq!(report.backpressure_events, 0);
+}
+
+#[test]
+fn epoch_timings_cover_handoffs_and_follow_settlement_order() {
+    let scenario = scenario(Workload::Uniform, 1_003);
+    let (payments, decisions, balances, _) = reference(&scenario);
+    let (report, _, _) = run_deferred(&scenario, 4, &payments, &decisions, &balances);
+
+    assert_eq!(report.epoch_credits_ns.len(), 3);
+    assert_eq!(report.epoch_handoff_ns.len(), 4);
+    for lane_handoffs in &report.epoch_handoff_ns {
+        assert_eq!(lane_handoffs.len(), report.epoch_credits_ns.len() + 1);
+        assert!(lane_handoffs.windows(2).all(|times| times[0] <= times[1]));
+    }
+    for (epoch, credits_ns) in report.epoch_credits_ns.iter().enumerate() {
+        let latest_handoff = report
+            .epoch_handoff_ns
+            .iter()
+            .map(|lane_handoffs| lane_handoffs[epoch])
+            .max()
+            .unwrap();
+        assert!(*credits_ns >= latest_handoff);
+    }
 }
 
 #[test]
