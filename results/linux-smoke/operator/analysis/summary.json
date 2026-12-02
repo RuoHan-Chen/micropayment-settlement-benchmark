@@ -291,6 +291,908 @@
       }
     }
   },
+  "E4r": {
+    "lanes": {
+      "L4": {
+        "highest_sustainable_rate": 21000.0,
+        "points": {
+          "21000.0": {
+            "detail": [
+              {
+                "backpressure_events": 19,
+                "lane_skew_p99_ms": 19.262235999998666,
+                "order_index": 3,
+                "p99_class": "S",
+                "p99_ms": 37.060235,
+                "pass": false,
+                "repetition": 0,
+                "settlement_lag_p99_ms": 17.93825199999992,
+                "wait_fraction": 0.0010074319415004516
+              },
+              {
+                "backpressure_events": 0,
+                "lane_skew_p99_ms": 0.9701175000009243,
+                "order_index": 2,
+                "p99_class": null,
+                "p99_ms": 4.563922,
+                "pass": true,
+                "repetition": 1,
+                "settlement_lag_p99_ms": 11.430835000002844,
+                "wait_fraction": 0.0
+              },
+              {
+                "backpressure_events": 0,
+                "lane_skew_p99_ms": 3.568004500000825,
+                "order_index": 3,
+                "p99_class": null,
+                "p99_ms": 3.047528,
+                "pass": true,
+                "repetition": 2,
+                "settlement_lag_p99_ms": 8.344641000000593,
+                "wait_fraction": 0.0
+              },
+              {
+                "backpressure_events": 0,
+                "lane_skew_p99_ms": 1.5063515000001644,
+                "order_index": 2,
+                "p99_class": null,
+                "p99_ms": 2.848377,
+                "pass": true,
+                "repetition": 3,
+                "settlement_lag_p99_ms": 7.712514999999257,
+                "wait_fraction": 0.0
+              },
+              {
+                "backpressure_events": 0,
+                "lane_skew_p99_ms": 2.8256929999997737,
+                "order_index": 3,
+                "p99_class": null,
+                "p99_ms": 3.405666,
+                "pass": true,
+                "repetition": 4,
+                "settlement_lag_p99_ms": 8.265794999999343,
+                "wait_fraction": 0.0
+              }
+            ],
+            "median_p99_ms": 3.405666,
+            "passes": 4,
+            "runs": 5,
+            "sustainable": true
+          },
+          "35000.0": {
+            "detail": [
+              {
+                "backpressure_events": 0,
+                "lane_skew_p99_ms": 2.077405500000168,
+                "order_index": 4,
+                "p99_class": null,
+                "p99_ms": 3.717337,
+                "pass": true,
+                "repetition": 0,
+                "settlement_lag_p99_ms": 8.921288999999888,
+                "wait_fraction": 0.0
+              },
+              {
+                "backpressure_events": 6,
+                "lane_skew_p99_ms": 6.998869999999442,
+                "order_index": 0,
+                "p99_class": "N",
+                "p99_ms": 11.585816,
+                "pass": false,
+                "repetition": 1,
+                "settlement_lag_p99_ms": 8.685365999999703,
+                "wait_fraction": 0.00015413069967877042
+              },
+              {
+                "backpressure_events": 0,
+                "lane_skew_p99_ms": 7.111861999999974,
+                "order_index": 1,
+                "p99_class": null,
+                "p99_ms": 6.068371,
+                "pass": true,
+                "repetition": 2,
+                "settlement_lag_p99_ms": 7.440747000000556,
+                "wait_fraction": 0.0
+              },
+              {
+                "backpressure_events": 52,
+                "lane_skew_p99_ms": 17.303156500001933,
+                "order_index": 3,
+                "p99_class": "S",
+                "p99_ms": 77.158453,
+                "pass": false,
+                "repetition": 3,
+                "settlement_lag_p99_ms": 19.05805600000167,
+                "wait_fraction": 0.002267584750289404
+              },
+              {
+                "backpressure_events": 17,
+                "lane_skew_p99_ms": 10.596736999999848,
+                "order_index": 2,
+                "p99_class": "S",
+                "p99_ms": 46.660696,
+                "pass": false,
+                "repetition": 4,
+                "settlement_lag_p99_ms": 13.63523300000088,
+                "wait_fraction": 0.0006915845258604544
+              }
+            ],
+            "median_p99_ms": 11.585816,
+            "passes": 2,
+            "runs": 5,
+            "sustainable": false
+          },
+          "42000.0": {
+            "detail": [
+              {
+                "backpressure_events": 1613,
+                "lane_skew_p99_ms": 23.830910000000586,
+                "order_index": 2,
+                "p99_class": "W",
+                "p99_ms": null,
+                "pass": false,
+                "repetition": 0,
+                "settlement_lag_p99_ms": 13.47616200000084,
+                "wait_fraction": 0.035848142261561834
+              },
+              {
+                "backpressure_events": 9,
+                "lane_skew_p99_ms": 6.514686499998788,
+                "order_index": 3,
+                "p99_class": "N",
+                "p99_ms": 18.216161,
+                "pass": false,
+                "repetition": 1,
+                "settlement_lag_p99_ms": 8.352514000000156,
+                "wait_fraction": 0.00015180595536725612
+              },
+              {
+                "backpressure_events": 258,
+                "lane_skew_p99_ms": 29.309187000002566,
+                "order_index": 4,
+                "p99_class": "S",
+                "p99_ms": 301.843387,
+                "pass": false,
+                "repetition": 2,
+                "settlement_lag_p99_ms": 14.475381000000198,
+                "wait_fraction": 0.004397356859021685
+              },
+              {
+                "backpressure_events": 333,
+                "lane_skew_p99_ms": 26.693209500001103,
+                "order_index": 1,
+                "p99_class": "S",
+                "p99_ms": 672.344433,
+                "pass": false,
+                "repetition": 3,
+                "settlement_lag_p99_ms": 19.67942299999777,
+                "wait_fraction": 0.005375790525496988
+              },
+              {
+                "backpressure_events": 5,
+                "lane_skew_p99_ms": 6.885446999998749,
+                "order_index": 4,
+                "p99_class": null,
+                "p99_ms": 3.414389,
+                "pass": true,
+                "repetition": 4,
+                "settlement_lag_p99_ms": 7.562369999999646,
+                "wait_fraction": 6.845343844346426e-05
+              }
+            ],
+            "median_p99_ms": 301.843387,
+            "passes": 1,
+            "runs": 5,
+            "sustainable": false
+          },
+          "49000.0": {
+            "detail": [
+              {
+                "backpressure_events": 397,
+                "lane_skew_p99_ms": 24.967566999996052,
+                "order_index": 0,
+                "p99_class": "S",
+                "p99_ms": null,
+                "pass": false,
+                "repetition": 0,
+                "settlement_lag_p99_ms": 12.59805100000085,
+                "wait_fraction": 0.0069979479748621095
+              },
+              {
+                "backpressure_events": 447,
+                "lane_skew_p99_ms": 25.834756499998548,
+                "order_index": 4,
+                "p99_class": "S",
+                "p99_ms": 346.905444,
+                "pass": false,
+                "repetition": 1,
+                "settlement_lag_p99_ms": 14.280532999999195,
+                "wait_fraction": 0.006219193456720689
+              },
+              {
+                "backpressure_events": 1984,
+                "lane_skew_p99_ms": 26.44174049999856,
+                "order_index": 2,
+                "p99_class": "W",
+                "p99_ms": null,
+                "pass": false,
+                "repetition": 2,
+                "settlement_lag_p99_ms": 19.815427999999883,
+                "wait_fraction": 0.02757017992279624
+              },
+              {
+                "backpressure_events": 323,
+                "lane_skew_p99_ms": 17.57406449999985,
+                "order_index": 4,
+                "p99_class": "S",
+                "p99_ms": 194.206611,
+                "pass": false,
+                "repetition": 3,
+                "settlement_lag_p99_ms": 15.248937999999953,
+                "wait_fraction": 0.004995761328263534
+              },
+              {
+                "backpressure_events": 256,
+                "lane_skew_p99_ms": 22.428939499997796,
+                "order_index": 5,
+                "p99_class": "S",
+                "p99_ms": 38.512643,
+                "pass": false,
+                "repetition": 4,
+                "settlement_lag_p99_ms": 9.673819000000094,
+                "wait_fraction": 0.004499568628861469
+              }
+            ],
+            "median_p99_ms": 346.905444,
+            "passes": 0,
+            "runs": 5,
+            "sustainable": false
+          },
+          "56000.0": {
+            "detail": [
+              {
+                "backpressure_events": 201,
+                "lane_skew_p99_ms": 18.31110549999903,
+                "order_index": 5,
+                "p99_class": "S",
+                "p99_ms": 73.955949,
+                "pass": false,
+                "repetition": 0,
+                "settlement_lag_p99_ms": 7.613631000000169,
+                "wait_fraction": 0.003033778059566093
+              },
+              {
+                "backpressure_events": 855,
+                "lane_skew_p99_ms": 21.53736899999967,
+                "order_index": 1,
+                "p99_class": "S",
+                "p99_ms": 817.330767,
+                "pass": false,
+                "repetition": 1,
+                "settlement_lag_p99_ms": 10.438544999999976,
+                "wait_fraction": 0.008609747386709417
+              },
+              {
+                "backpressure_events": 473,
+                "lane_skew_p99_ms": 23.01207350000186,
+                "order_index": 0,
+                "p99_class": "S",
+                "p99_ms": 195.836784,
+                "pass": false,
+                "repetition": 2,
+                "settlement_lag_p99_ms": 10.252983000002132,
+                "wait_fraction": 0.0053919048940915615
+              },
+              {
+                "backpressure_events": 779,
+                "lane_skew_p99_ms": 21.763264000001072,
+                "order_index": 5,
+                "p99_class": "S",
+                "p99_ms": 687.858811,
+                "pass": false,
+                "repetition": 3,
+                "settlement_lag_p99_ms": 14.824149000000034,
+                "wait_fraction": 0.00838337954459647
+              },
+              {
+                "backpressure_events": 619,
+                "lane_skew_p99_ms": 30.787914000000455,
+                "order_index": 0,
+                "p99_class": "S",
+                "p99_ms": null,
+                "pass": false,
+                "repetition": 4,
+                "settlement_lag_p99_ms": 16.96675900000264,
+                "wait_fraction": 0.008903620812354915
+              }
+            ],
+            "median_p99_ms": 687.858811,
+            "passes": 0,
+            "runs": 5,
+            "sustainable": false
+          },
+          "63000.0": {
+            "detail": [
+              {
+                "backpressure_events": 811,
+                "lane_skew_p99_ms": 18.234691999998176,
+                "order_index": 1,
+                "p99_class": "S",
+                "p99_ms": 60.819339,
+                "pass": false,
+                "repetition": 0,
+                "settlement_lag_p99_ms": 9.64078100000006,
+                "wait_fraction": 0.008999892937417731
+              },
+              {
+                "backpressure_events": 3035,
+                "lane_skew_p99_ms": 25.308705499999633,
+                "order_index": 5,
+                "p99_class": "W",
+                "p99_ms": 1505.506811,
+                "pass": false,
+                "repetition": 1,
+                "settlement_lag_p99_ms": 10.060669000000416,
+                "wait_fraction": 0.025921046034754622
+              },
+              {
+                "backpressure_events": 1545,
+                "lane_skew_p99_ms": 23.69669950000207,
+                "order_index": 5,
+                "p99_class": "W",
+                "p99_ms": 330.276069,
+                "pass": false,
+                "repetition": 2,
+                "settlement_lag_p99_ms": 9.55799400000069,
+                "wait_fraction": 0.01723480664152947
+              },
+              {
+                "backpressure_events": 3013,
+                "lane_skew_p99_ms": 30.126804499999707,
+                "order_index": 0,
+                "p99_class": "W",
+                "p99_ms": null,
+                "pass": false,
+                "repetition": 3,
+                "settlement_lag_p99_ms": 17.450325999998313,
+                "wait_fraction": 0.03356852970514471
+              },
+              {
+                "backpressure_events": 3412,
+                "lane_skew_p99_ms": 23.103807499999675,
+                "order_index": 1,
+                "p99_class": "W",
+                "p99_ms": null,
+                "pass": false,
+                "repetition": 4,
+                "settlement_lag_p99_ms": 10.81381699999838,
+                "wait_fraction": 0.037612116735291
+              }
+            ],
+            "median_p99_ms": 1505.506811,
+            "passes": 0,
+            "runs": 5,
+            "sustainable": false
+          }
+        }
+      },
+      "L6": {
+        "highest_sustainable_rate": 52000.0,
+        "points": {
+          "31000.0": {
+            "detail": [
+              {
+                "backpressure_events": 2,
+                "lane_skew_p99_ms": 8.6242235000027,
+                "order_index": 6,
+                "p99_class": "N",
+                "p99_ms": 11.230896,
+                "pass": false,
+                "repetition": 0,
+                "settlement_lag_p99_ms": 11.136567999999897,
+                "wait_fraction": 2.3714107127350685e-05
+              },
+              {
+                "backpressure_events": 10,
+                "lane_skew_p99_ms": 12.564421999999468,
+                "order_index": 4,
+                "p99_class": null,
+                "p99_ms": 2.962047,
+                "pass": true,
+                "repetition": 1,
+                "settlement_lag_p99_ms": 7.52286599999934,
+                "wait_fraction": 0.00038747057800292526
+              },
+              {
+                "backpressure_events": 0,
+                "lane_skew_p99_ms": 2.151856499999667,
+                "order_index": 0,
+                "p99_class": null,
+                "p99_ms": 3.031865,
+                "pass": true,
+                "repetition": 2,
+                "settlement_lag_p99_ms": 8.08689299999969,
+                "wait_fraction": 0.0
+              },
+              {
+                "backpressure_events": 68,
+                "lane_skew_p99_ms": 17.671134499999425,
+                "order_index": 2,
+                "p99_class": "S",
+                "p99_ms": 11.669836,
+                "pass": false,
+                "repetition": 3,
+                "settlement_lag_p99_ms": 19.123489000000063,
+                "wait_fraction": 0.0024728104475229256
+              },
+              {
+                "backpressure_events": 53,
+                "lane_skew_p99_ms": 16.904826500000127,
+                "order_index": 3,
+                "p99_class": "S",
+                "p99_ms": 13.247478,
+                "pass": false,
+                "repetition": 4,
+                "settlement_lag_p99_ms": 25.307089000000815,
+                "wait_fraction": 0.0015414749138311882
+              }
+            ],
+            "median_p99_ms": 11.230896,
+            "passes": 2,
+            "runs": 5,
+            "sustainable": false
+          },
+          "42000.0": {
+            "detail": [
+              {
+                "backpressure_events": 6,
+                "lane_skew_p99_ms": 5.453496500000256,
+                "order_index": 1,
+                "p99_class": null,
+                "p99_ms": 8.329919,
+                "pass": true,
+                "repetition": 0,
+                "settlement_lag_p99_ms": 8.536662999998953,
+                "wait_fraction": 4.472642635722053e-05
+              },
+              {
+                "backpressure_events": 138,
+                "lane_skew_p99_ms": 16.05381849999867,
+                "order_index": 2,
+                "p99_class": "S",
+                "p99_ms": 22.140936,
+                "pass": false,
+                "repetition": 1,
+                "settlement_lag_p99_ms": 14.988186000000496,
+                "wait_fraction": 0.0027080301153295156
+              },
+              {
+                "backpressure_events": 25,
+                "lane_skew_p99_ms": 8.678149499999563,
+                "order_index": 1,
+                "p99_class": null,
+                "p99_ms": 3.45044,
+                "pass": true,
+                "repetition": 2,
+                "settlement_lag_p99_ms": 14.293720000001485,
+                "wait_fraction": 0.0002813443295987793
+              },
+              {
+                "backpressure_events": 5,
+                "lane_skew_p99_ms": 3.788225999998758,
+                "order_index": 3,
+                "p99_class": null,
+                "p99_ms": 3.072396,
+                "pass": true,
+                "repetition": 3,
+                "settlement_lag_p99_ms": 7.968946000000869,
+                "wait_fraction": 3.4093854254352945e-05
+              },
+              {
+                "backpressure_events": 78,
+                "lane_skew_p99_ms": 21.086018499998318,
+                "order_index": 2,
+                "p99_class": null,
+                "p99_ms": 6.059547,
+                "pass": true,
+                "repetition": 4,
+                "settlement_lag_p99_ms": 14.723362000000634,
+                "wait_fraction": 0.0016716232511975973
+              }
+            ],
+            "median_p99_ms": 6.059547,
+            "passes": 4,
+            "runs": 5,
+            "sustainable": true
+          },
+          "52000.0": {
+            "detail": [
+              {
+                "backpressure_events": 3,
+                "lane_skew_p99_ms": 3.314512499999182,
+                "order_index": 4,
+                "p99_class": null,
+                "p99_ms": 3.392154,
+                "pass": true,
+                "repetition": 0,
+                "settlement_lag_p99_ms": 7.917585999999574,
+                "wait_fraction": 2.9778280505644623e-06
+              },
+              {
+                "backpressure_events": 5,
+                "lane_skew_p99_ms": 3.5196914999996807,
+                "order_index": 0,
+                "p99_class": null,
+                "p99_ms": 3.438892,
+                "pass": true,
+                "repetition": 1,
+                "settlement_lag_p99_ms": 7.433538000000226,
+                "wait_fraction": 3.885302291920163e-05
+              },
+              {
+                "backpressure_events": 49,
+                "lane_skew_p99_ms": 8.734858499999973,
+                "order_index": 5,
+                "p99_class": null,
+                "p99_ms": 4.599035,
+                "pass": true,
+                "repetition": 2,
+                "settlement_lag_p99_ms": 8.349984000000404,
+                "wait_fraction": 0.0007031456101205857
+              },
+              {
+                "backpressure_events": 18,
+                "lane_skew_p99_ms": 4.777952500000538,
+                "order_index": 4,
+                "p99_class": null,
+                "p99_ms": 6.195455,
+                "pass": true,
+                "repetition": 3,
+                "settlement_lag_p99_ms": 8.100357999999687,
+                "wait_fraction": 0.0004586633659239231
+              },
+              {
+                "backpressure_events": 0,
+                "lane_skew_p99_ms": 2.872493500002747,
+                "order_index": 5,
+                "p99_class": null,
+                "p99_ms": 3.654498,
+                "pass": true,
+                "repetition": 4,
+                "settlement_lag_p99_ms": 8.658218000000488,
+                "wait_fraction": 0.0
+              }
+            ],
+            "median_p99_ms": 3.654498,
+            "passes": 5,
+            "runs": 5,
+            "sustainable": true
+          },
+          "63000.0": {
+            "detail": [
+              {
+                "backpressure_events": 76,
+                "lane_skew_p99_ms": 8.336487500000658,
+                "order_index": 2,
+                "p99_class": null,
+                "p99_ms": 3.60098,
+                "pass": true,
+                "repetition": 0,
+                "settlement_lag_p99_ms": 8.80005899999992,
+                "wait_fraction": 0.0011709803010731632
+              },
+              {
+                "backpressure_events": 816,
+                "lane_skew_p99_ms": 21.19457650000004,
+                "order_index": 6,
+                "p99_class": "W",
+                "p99_ms": 418.75834,
+                "pass": false,
+                "repetition": 1,
+                "settlement_lag_p99_ms": 14.175923000000012,
+                "wait_fraction": 0.013426641956192364
+              },
+              {
+                "backpressure_events": 181,
+                "lane_skew_p99_ms": 12.494472000000314,
+                "order_index": 4,
+                "p99_class": "S",
+                "p99_ms": 12.744735,
+                "pass": false,
+                "repetition": 2,
+                "settlement_lag_p99_ms": 10.344089000000167,
+                "wait_fraction": 0.0017409677083476062
+              },
+              {
+                "backpressure_events": 191,
+                "lane_skew_p99_ms": 13.730019999999968,
+                "order_index": 0,
+                "p99_class": null,
+                "p99_ms": 3.750293,
+                "pass": true,
+                "repetition": 3,
+                "settlement_lag_p99_ms": 8.085608000000093,
+                "wait_fraction": 0.00258596039256786
+              },
+              {
+                "backpressure_events": 750,
+                "lane_skew_p99_ms": 21.163399500001105,
+                "order_index": 6,
+                "p99_class": "W",
+                "p99_ms": 59.644713,
+                "pass": false,
+                "repetition": 4,
+                "settlement_lag_p99_ms": 12.574808999999732,
+                "wait_fraction": 0.010972046537523924
+              }
+            ],
+            "median_p99_ms": 12.744735,
+            "passes": 2,
+            "runs": 5,
+            "sustainable": false
+          },
+          "73000.0": {
+            "detail": [
+              {
+                "backpressure_events": 2427,
+                "lane_skew_p99_ms": 28.925255500002095,
+                "order_index": 5,
+                "p99_class": "W",
+                "p99_ms": 884.055748,
+                "pass": false,
+                "repetition": 0,
+                "settlement_lag_p99_ms": 16.327574000000823,
+                "wait_fraction": 0.023200629201622296
+              },
+              {
+                "backpressure_events": 3554,
+                "lane_skew_p99_ms": 28.15243099999998,
+                "order_index": 1,
+                "p99_class": "W",
+                "p99_ms": 1149.354365,
+                "pass": false,
+                "repetition": 1,
+                "settlement_lag_p99_ms": 20.118589000000043,
+                "wait_fraction": 0.027727639047924444
+              },
+              {
+                "backpressure_events": 6152,
+                "lane_skew_p99_ms": 35.78480800000034,
+                "order_index": 6,
+                "p99_class": "W",
+                "p99_ms": null,
+                "pass": false,
+                "repetition": 2,
+                "settlement_lag_p99_ms": 20.839968000000226,
+                "wait_fraction": 0.06206385395013955
+              },
+              {
+                "backpressure_events": 1379,
+                "lane_skew_p99_ms": 22.620334999999983,
+                "order_index": 1,
+                "p99_class": "W",
+                "p99_ms": 50.241907,
+                "pass": false,
+                "repetition": 3,
+                "settlement_lag_p99_ms": 9.462211000000025,
+                "wait_fraction": 0.014329056070159737
+              },
+              {
+                "backpressure_events": 1590,
+                "lane_skew_p99_ms": 24.71119150000004,
+                "order_index": 0,
+                "p99_class": "W",
+                "p99_ms": 130.524113,
+                "pass": false,
+                "repetition": 4,
+                "settlement_lag_p99_ms": 10.28106900000057,
+                "wait_fraction": 0.015364341746087222
+              }
+            ],
+            "median_p99_ms": 884.055748,
+            "passes": 0,
+            "runs": 5,
+            "sustainable": false
+          },
+          "84000.0": {
+            "detail": [
+              {
+                "backpressure_events": 3820,
+                "lane_skew_p99_ms": 25.785816999999952,
+                "order_index": 3,
+                "p99_class": "W",
+                "p99_ms": null,
+                "pass": false,
+                "repetition": 0,
+                "settlement_lag_p99_ms": 17.026961999999997,
+                "wait_fraction": 0.02400310014965229
+              },
+              {
+                "backpressure_events": 2778,
+                "lane_skew_p99_ms": 23.19647950000035,
+                "order_index": 3,
+                "p99_class": "W",
+                "p99_ms": 105.781556,
+                "pass": false,
+                "repetition": 1,
+                "settlement_lag_p99_ms": 10.393554000002041,
+                "wait_fraction": 0.017893415595727897
+              },
+              {
+                "backpressure_events": 3403,
+                "lane_skew_p99_ms": 24.876618499998585,
+                "order_index": 2,
+                "p99_class": "W",
+                "p99_ms": null,
+                "pass": false,
+                "repetition": 2,
+                "settlement_lag_p99_ms": 11.180045000000973,
+                "wait_fraction": 0.02735954757397401
+              },
+              {
+                "backpressure_events": 6830,
+                "lane_skew_p99_ms": 29.185613999999987,
+                "order_index": 6,
+                "p99_class": "W",
+                "p99_ms": null,
+                "pass": false,
+                "repetition": 3,
+                "settlement_lag_p99_ms": 15.423561999999947,
+                "wait_fraction": 0.04266036746831674
+              },
+              {
+                "backpressure_events": 2200,
+                "lane_skew_p99_ms": 26.981151500000124,
+                "order_index": 4,
+                "p99_class": "W",
+                "p99_ms": 191.515167,
+                "pass": false,
+                "repetition": 4,
+                "settlement_lag_p99_ms": 9.772901999998794,
+                "wait_fraction": 0.01553384798520819
+              }
+            ],
+            "median_p99_ms": "censored",
+            "passes": 0,
+            "runs": 5,
+            "sustainable": false
+          },
+          "94000.0": {
+            "detail": [
+              {
+                "backpressure_events": 4578,
+                "lane_skew_p99_ms": 23.61337850000018,
+                "order_index": 0,
+                "p99_class": "W",
+                "p99_ms": 219.244634,
+                "pass": false,
+                "repetition": 0,
+                "settlement_lag_p99_ms": 10.096278999999413,
+                "wait_fraction": 0.024990557243694964
+              },
+              {
+                "backpressure_events": 2782,
+                "lane_skew_p99_ms": 24.886849499999926,
+                "order_index": 5,
+                "p99_class": "W",
+                "p99_ms": 86.521659,
+                "pass": false,
+                "repetition": 1,
+                "settlement_lag_p99_ms": 9.579834000000119,
+                "wait_fraction": 0.01768327730678446
+              },
+              {
+                "backpressure_events": 4325,
+                "lane_skew_p99_ms": 25.997010999999475,
+                "order_index": 3,
+                "p99_class": "W",
+                "p99_ms": 211.097211,
+                "pass": false,
+                "repetition": 2,
+                "settlement_lag_p99_ms": 8.619398000002548,
+                "wait_fraction": 0.023591304980421186
+              },
+              {
+                "backpressure_events": 6024,
+                "lane_skew_p99_ms": 33.43224150000242,
+                "order_index": 5,
+                "p99_class": "W",
+                "p99_ms": null,
+                "pass": false,
+                "repetition": 3,
+                "settlement_lag_p99_ms": 15.572465000001102,
+                "wait_fraction": 0.04443455120877391
+              },
+              {
+                "backpressure_events": 8415,
+                "lane_skew_p99_ms": 36.69545699999799,
+                "order_index": 1,
+                "p99_class": "W",
+                "p99_ms": null,
+                "pass": false,
+                "repetition": 4,
+                "settlement_lag_p99_ms": 21.794928999999684,
+                "wait_fraction": 0.05940550227858586
+              }
+            ],
+            "median_p99_ms": 219.244634,
+            "passes": 0,
+            "runs": 5,
+            "sustainable": false
+          }
+        }
+      }
+    },
+    "p99_failure_classes": {
+      "L4 21000": {
+        "N": 0,
+        "S": 1,
+        "W": 0
+      },
+      "L4 35000": {
+        "N": 1,
+        "S": 2,
+        "W": 0
+      },
+      "L4 42000": {
+        "N": 1,
+        "S": 2,
+        "W": 1
+      },
+      "L4 49000": {
+        "N": 0,
+        "S": 4,
+        "W": 1
+      },
+      "L4 56000": {
+        "N": 0,
+        "S": 5,
+        "W": 0
+      },
+      "L4 63000": {
+        "N": 0,
+        "S": 1,
+        "W": 4
+      },
+      "L6 31000": {
+        "N": 1,
+        "S": 2,
+        "W": 0
+      },
+      "L6 42000": {
+        "N": 0,
+        "S": 1,
+        "W": 0
+      },
+      "L6 63000": {
+        "N": 0,
+        "S": 1,
+        "W": 2
+      },
+      "L6 73000": {
+        "N": 0,
+        "S": 0,
+        "W": 5
+      },
+      "L6 84000": {
+        "N": 0,
+        "S": 0,
+        "W": 5
+      },
+      "L6 94000": {
+        "N": 0,
+        "S": 0,
+        "W": 5
+      }
+    },
+    "predictions": {
+      "R1": true,
+      "R2": true,
+      "R3": true,
+      "R4": false,
+      "R5": true
+    }
+  },
   "E5": {
     "confirmed": false,
     "shares": {

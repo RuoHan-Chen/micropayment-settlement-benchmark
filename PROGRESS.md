@@ -10,6 +10,55 @@
 
 ## Active Increment
 
+**Operator Phase 4, E4 rerun instrumentation and randomized rate ordering**
+
+Status: Implementation and local verification complete on
+`devin/operator-e4-rerun`. The predictions file was copied byte-for-byte from
+`/home/ubuntu/drafts/e4r-predictions.md` (SHA-256
+`66cf76d1bee61fc2da1148b8879f07aa1e220015b697776a1f8bdff2beb6fd43`) and
+committed alone as `12b9049`.
+
+Scope: instrument per-lane deferred-credit wait and per-epoch lane handoff /
+credits-publication times; export these to engine records with the epoch arrays
+JSONL-only; add opt-in seeded shuffling of flattened `(run, rate)` points;
+create and validate the E4r L4/L6 configs. The L6 grid includes 42,000/s.
+No E4r experiment was run.
+
+Assumptions: a single `Instant` is created in the engine and copied to lane and
+settlement threads; handoff times include each lane's terminal handoff; credit
+timestamps are indexed by sequential epoch; `shuffle_rates` defaults to false
+so existing configs retain their old order and `order_index` behavior.
+
+Verification commands and results:
+
+```sh
+cargo fmt --all --check  # passed
+cargo clippy --workspace --all-targets -- -D warnings  # passed
+cargo test -p payments-engine -p payments-bench -- --test-threads=1  # 49 passed: 28 bench, 21 engine
+cargo run --release -p payments-bench --bin engine -- bench/engine-smoke.toml /tmp/e4r-engine-smoke  # 4/4 valid
+```
+
+The smoke record had `lane_backpressure_wait_seconds=[0.0, 0.004322588]`;
+truncated `epoch_handoff_ms` was
+`[[12.245892, 25.203189, 38.307311, 50.857288],
+[13.742596, 25.440976, 36.691655, 48.721622]]`; truncated
+`epoch_credits_ms` was
+`[15.837915, 27.330782, 40.33156, 52.79081, 65.556302, 79.419471,
+92.337626, 105.308227]`. CSV contained the lane wait field and omitted both
+epoch arrays. These smoke values are correctness evidence, not
+performance measurements.
+
+Deviation: the first format check required `cargo fmt --all`; the first clippy
+attempt flagged the new output-writer test being placed before later items.
+The test was moved after the writer helpers, then final fmt, clippy, package
+tests, and smoke checks passed. No E4r rate run, analysis, or raw-result edit
+was performed.
+
+Recommended next increment: owner review, then an explicitly authorized E4r
+run and analysis on the shared Linux VM.
+
+## Previous Increment (operator Phase 4, PR 9 implementation)
+
 **Operator Phase 4, PR 9: hot-payer workload and E5 metrics**
 
 Status: Implementation and local verification complete on `devin/operator-pr9-hot-payer`; implementation commit `437eebb`. The six owner-authored E5 scenario/config files were committed unchanged as `7ca6a1a`.
@@ -604,7 +653,20 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
 - At the initial PR 7 validation gate, no E1–E10 experiment configuration had been run. The bounded smoke checks above and the one guarded L=1 timing attempt were the only scenario runs.
 - E4 L4 stopped at `warmup 0 hit limit: time_limit` after 608.79 s with no records. Open-loop `execution_seconds` includes `worker.join()`, so deferred epoch-ordered validation of the whole offered trace runs inside shutdown: 63,000/s × 25 s is 1.575M payments (about 1,575 closes), requiring roughly 50 s at 30k rows/s beyond the measurement window. The fix raises only the engine harness run cap to 120 s; finite/saturation stay at 60 s, and measurement windows and memory/swap watchdogs are unchanged.
 
+## E4 rerun execution
+
+- Ran serially on the shared Linux VM (8 logical CPUs). Logs: `/home/ubuntu/pr9-logs/e4r-latency-L4.log` and `/home/ubuntu/pr9-logs/e4r-latency-L6.log`.
+- L4 command: `cargo run --release -p payments-bench --bin engine -- bench/e4r-latency-L4.toml results/linux-smoke/operator/e4r-latency-L4`. Wall time 5,712.41 s; 30/30 valid; peak RSS 3,869,556,736 bytes; no limit reasons; swap growth 0 bytes.
+- L6 command: `cargo run --release -p payments-bench --bin engine -- bench/e4r-latency-L6.toml results/linux-smoke/operator/e4r-latency-L6`. Wall time 9,156.10 s; 35/35 valid; peak RSS 5,756,039,168 bytes; no limit reasons; swap growth 0 bytes.
+- All records carry commit `255110c9cb333e98bd7b874f05c25693219721f3` and `dirty_worktree=false`. Repetition 0 order (`order_index` → offered payments/s): L4 `0→49,000; 1→63,000; 2→42,000; 3→21,000; 4→35,000; 5→56,000`; L6 `0→94,000; 1→42,000; 2→63,000; 3→84,000; 4→52,000; 5→73,000; 6→31,000`.
+- No point hit `time_limit`; no invalid records, RSS limit, swap limit, or crash occurred. Temporary local exclusions kept result paths out of worktree metadata during each run and were removed before staging. No analysis was generated.
+- Risk: the raw E4r records have not yet been analyzed. Recommended next increment: owner-written analysis and review of these records, then the next owner-authorized operator increment.
+
 ## Recommended Next Increment
 
-Owner review of the completed PR 9 E5 results; then the next owner-authorized
-operator increment.
+Owner analysis and review of the E4r raw records; then the next
+owner-authorized operator increment.
+- Analysis: `python3 scripts/analyze_operator.py results/linux-smoke/operator results/linux-smoke/operator/analysis` adds the `E4r` block and `e4r-shuffled.png`; all other `summary.json` blocks are unchanged. Results note: `docs/evidence/operator/e4r-latency.md`.
+- Results: R1, R2, R3 and R5 confirmed; R4 refuted. Highest sustainable rate is 21,000/s at L=4 (PR 7's 42,000/s did not reproduce: 1/5) and 52,000/s at L=6 (42,000/s also 4/5; 31,000/s only 2/5). Low-rate failures are mostly a slow lane (skew p99 17–30 ms) with no credit waiting, the late lane varying; this is attributed by inference to per-thread stalls on the shared VM.
+- Risks: the slow-lane cause is not measured; per-run VM steal time is not recorded. `docs/operator-report.md` E4 text (PR #31) still reflects PR 7's runs and needs an update once both PRs merge.
+- Recommended next increment: owner review, then PR 10 (E6 and E7).

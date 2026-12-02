@@ -4,7 +4,7 @@ use crate::{
     config::Limits,
     environment::Environment,
     finite::process_cpu_seconds,
-    output::write_records,
+    output::write_records_with_csv_exclusions,
     saturation::{censored_percentile_ms, slope_with_upper_bound},
     watchdog::Watchdog,
 };
@@ -125,6 +125,8 @@ pub struct EngineBenchConfig {
     pub queue_capacity: usize,
     #[serde(default)]
     pub offered_rates: Vec<f64>,
+    #[serde(default)]
+    pub shuffle_rates: bool,
     #[serde(default = "default_warmup_seconds")]
     pub warmup_seconds: f64,
     #[serde(default = "default_measure_seconds")]
@@ -481,6 +483,9 @@ pub struct EngineRecord {
     pub lane_payments: Vec<u64>,
     pub lane_busy_seconds: Vec<f64>,
     pub lane_busy_fraction: Vec<f64>,
+    pub lane_backpressure_wait_seconds: Vec<f64>,
+    pub epoch_handoff_ms: Vec<Vec<f64>>,
+    pub epoch_credits_ms: Vec<f64>,
     pub wall_seconds: f64,
     pub accepted_per_second: f64,
     pub throughput_kind: &'static str,
@@ -1429,6 +1434,29 @@ fn build_record(context: RecordContext<'_>, output: DriverOutput) -> EngineRecor
             }
         })
         .collect();
+    let lane_backpressure_wait_seconds = output
+        .report
+        .lane_backpressure_wait_ns
+        .iter()
+        .map(|wait_ns| *wait_ns as f64 / 1e9)
+        .collect();
+    let epoch_handoff_ms = output
+        .report
+        .epoch_handoff_ns
+        .iter()
+        .map(|lane_handoffs| {
+            lane_handoffs
+                .iter()
+                .map(|handoff_ns| *handoff_ns as f64 / 1e6)
+                .collect()
+        })
+        .collect();
+    let epoch_credits_ms = output
+        .report
+        .epoch_credits_ns
+        .iter()
+        .map(|credits_ns| *credits_ns as f64 / 1e6)
+        .collect();
     let mut record = EngineRecord {
         bench: config.name.clone(),
         scenario: input.name.clone(),
@@ -1449,6 +1477,9 @@ fn build_record(context: RecordContext<'_>, output: DriverOutput) -> EngineRecor
         lane_payments: output.report.lane_payments,
         lane_busy_seconds,
         lane_busy_fraction,
+        lane_backpressure_wait_seconds,
+        epoch_handoff_ms,
+        epoch_credits_ms,
         wall_seconds: output.wall_seconds,
         accepted_per_second: if output.wall_seconds > 0.0 {
             accepted as f64 / output.wall_seconds
@@ -1721,12 +1752,66 @@ fn run_point(context: RunPointContext<'_>) -> Result<EngineRecord, Box<dyn Error
     ))
 }
 
+fn repetition_order(
+    config: &EngineBenchConfig,
+    order_rng: &mut ChaCha8Rng,
+    warmup: bool,
+) -> Vec<(usize, Option<f64>, usize)> {
+    if config.shuffle_rates {
+        let mut points = Vec::new();
+        for (run_index, run) in config.runs.iter().enumerate() {
+            if run.driver.unwrap_or(config.driver) == DriverKind::Open {
+                points.extend(
+                    config
+                        .offered_rates
+                        .iter()
+                        .copied()
+                        .map(|rate| (run_index, Some(rate))),
+                );
+            } else {
+                points.push((run_index, None));
+            }
+        }
+        points.shuffle(order_rng);
+        points
+            .into_iter()
+            .enumerate()
+            .map(|(order_index, (run_index, rate))| (run_index, rate, order_index))
+            .collect()
+    } else {
+        let mut runs = (0..config.runs.len()).collect::<Vec<_>>();
+        runs.shuffle(order_rng);
+        let mut points = Vec::new();
+        for (run_order_index, run_index) in runs.into_iter().enumerate() {
+            let run = &config.runs[run_index];
+            let order_index = if warmup { 0 } else { run_order_index };
+            if run.driver.unwrap_or(config.driver) == DriverKind::Open {
+                points.extend(
+                    config
+                        .offered_rates
+                        .iter()
+                        .copied()
+                        .map(|rate| (run_index, Some(rate), order_index)),
+                );
+            } else {
+                points.push((run_index, None, order_index));
+            }
+        }
+        points
+    }
+}
+
 pub fn run_bench(
     config: &EngineBenchConfig,
     config_path: &Path,
     output: &Path,
 ) -> Result<bool, Box<dyn Error>> {
-    write_records::<EngineRecord>(output, "records", &[])?;
+    write_records_with_csv_exclusions::<EngineRecord>(
+        output,
+        "records",
+        &[],
+        &["epoch_handoff_ms", "epoch_credits_ms"],
+    )?;
     let scenario = config.load_scenario(config_path)?;
     let watchdog = Arc::new(Watchdog::start(
         (config.limits.max_rss_gib * (1u64 << 30) as f64) as u64,
@@ -1748,89 +1833,73 @@ pub fn run_bench(
     let mut order_rng = ChaCha8Rng::seed_from_u64(SHUFFLE_SEED);
 
     for warmup_index in 0..config.warmup {
-        let mut order = (0..config.runs.len()).collect::<Vec<_>>();
-        order.shuffle(&mut order_rng);
-        for run_index in order {
+        for (run_index, rate, order_index) in repetition_order(config, &mut order_rng, true) {
             let run = &config.runs[run_index];
             let driver = run.driver.unwrap_or(config.driver);
-            let rates: Vec<Option<f64>> = if driver == DriverKind::Open {
-                config.offered_rates.iter().copied().map(Some).collect()
-            } else {
-                vec![None]
-            };
-            for rate in rates {
-                let warmup = run_point(RunPointContext {
-                    config,
-                    scenario: &scenario,
-                    input: &input,
-                    run,
-                    driver,
-                    repetition: warmup_index,
-                    order_index: 0,
-                    offered_rate: rate,
-                    profile_control: false,
-                    environment: &environment,
-                    watchdog: &watchdog,
-                })?;
-                if !warmup.valid {
-                    if warmup.limit_reason.is_some() || watchdog.over_limit() {
-                        return Err(format!(
-                            "warmup {warmup_index} hit limit: {}",
-                            warmup
-                                .limit_reason
-                                .as_deref()
-                                .unwrap_or("memory_or_swap_limit")
-                        )
-                        .into());
-                    }
-                    return Err(format!("warmup {warmup_index} was invalid").into());
+            let warmup = run_point(RunPointContext {
+                config,
+                scenario: &scenario,
+                input: &input,
+                run,
+                driver,
+                repetition: warmup_index,
+                order_index,
+                offered_rate: rate,
+                profile_control: false,
+                environment: &environment,
+                watchdog: &watchdog,
+            })?;
+            if !warmup.valid {
+                if warmup.limit_reason.is_some() || watchdog.over_limit() {
+                    return Err(format!(
+                        "warmup {warmup_index} hit limit: {}",
+                        warmup
+                            .limit_reason
+                            .as_deref()
+                            .unwrap_or("memory_or_swap_limit")
+                    )
+                    .into());
                 }
+                return Err(format!("warmup {warmup_index} was invalid").into());
             }
         }
     }
 
     for repetition in 0..config.repetitions {
-        let mut order = (0..config.runs.len()).collect::<Vec<_>>();
-        order.shuffle(&mut order_rng);
-        for (order_index, run_index) in order.into_iter().enumerate() {
+        for (run_index, rate, order_index) in repetition_order(config, &mut order_rng, false) {
             let run = &config.runs[run_index];
             let driver = run.driver.unwrap_or(config.driver);
-            let rates: Vec<Option<f64>> = if driver == DriverKind::Open {
-                config.offered_rates.iter().copied().map(Some).collect()
-            } else {
-                vec![None]
-            };
-            for rate in rates {
-                let record = run_point(RunPointContext {
-                    config,
-                    scenario: &scenario,
-                    input: &input,
-                    run,
-                    driver,
-                    repetition,
-                    order_index,
-                    offered_rate: rate,
-                    profile_control: true,
-                    environment: &environment,
-                    watchdog: &watchdog,
-                })?;
-                eprintln!(
-                    "{} {} L={} V={} rep {}: valid={} accepted={}",
-                    record.bench,
-                    record.driver.as_str(),
-                    record.lanes,
-                    record.validators,
-                    record.repetition,
-                    record.valid,
-                    record.accepted
-                );
-                valid &= record.valid;
-                records.push(record);
-                write_records(output, "records", &records)?;
-                if !valid || watchdog.over_limit() {
-                    break;
-                }
-            }
+            let record = run_point(RunPointContext {
+                config,
+                scenario: &scenario,
+                input: &input,
+                run,
+                driver,
+                repetition,
+                order_index,
+                offered_rate: rate,
+                profile_control: true,
+                environment: &environment,
+                watchdog: &watchdog,
+            })?;
+            eprintln!(
+                "{} {} L={} V={} rep {}: valid={} accepted={}",
+                record.bench,
+                record.driver.as_str(),
+                record.lanes,
+                record.validators,
+                record.repetition,
+                record.valid,
+                record.accepted
+            );
+            valid &= record.valid;
+            records.push(record);
+            write_records_with_csv_exclusions(
+                output,
+                "records",
+                &records,
+                &["epoch_handoff_ms", "epoch_credits_ms"],
+            )?;
             if !valid || watchdog.over_limit() {
                 break;
             }
@@ -1839,7 +1908,12 @@ pub fn run_bench(
             break;
         }
     }
-    write_records(output, "records", &records)?;
+    write_records_with_csv_exclusions(
+        output,
+        "records",
+        &records,
+        &["epoch_handoff_ms", "epoch_credits_ms"],
+    )?;
     std::fs::copy(config_path, output.join("bench.toml"))?;
     eprintln!("wrote {} records to {}", records.len(), output.display());
     Ok(valid && !records.is_empty())
@@ -2047,6 +2121,61 @@ final_queue_limit = 0.01
     }
 
     #[test]
+    fn shuffle_rates_is_seeded_and_disabled_by_default() {
+        let mut config: EngineBenchConfig = toml::from_str(VALID_CONFIG).unwrap();
+        assert!(!config.shuffle_rates);
+        config.driver = DriverKind::Open;
+        config.offered_rates = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+
+        let mut order_rng = ChaCha8Rng::seed_from_u64(SHUFFLE_SEED);
+        let ordered = repetition_order(&config, &mut order_rng, false);
+        let ascending = config
+            .offered_rates
+            .iter()
+            .copied()
+            .map(Some)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ordered.iter().map(|(_, rate, _)| *rate).collect::<Vec<_>>(),
+            ascending
+        );
+        assert!(ordered.iter().all(|(_, _, order_index)| *order_index == 0));
+        let mut order_rng = ChaCha8Rng::seed_from_u64(SHUFFLE_SEED);
+        let warmup_ordered = repetition_order(&config, &mut order_rng, true);
+        assert_eq!(
+            warmup_ordered
+                .iter()
+                .map(|(_, rate, _)| *rate)
+                .collect::<Vec<_>>(),
+            ascending
+        );
+        assert!(warmup_ordered
+            .iter()
+            .all(|(_, _, order_index)| *order_index == 0));
+
+        config.shuffle_rates = true;
+        let mut order_rng = ChaCha8Rng::seed_from_u64(SHUFFLE_SEED);
+        let shuffled = repetition_order(&config, &mut order_rng, false);
+        assert_ne!(
+            shuffled
+                .iter()
+                .map(|(_, rate, _)| *rate)
+                .collect::<Vec<_>>(),
+            ascending
+        );
+        assert_eq!(
+            shuffled
+                .iter()
+                .map(|(_, _, order_index)| *order_index)
+                .collect::<Vec<_>>(),
+            (0..ascending.len()).collect::<Vec<_>>()
+        );
+        let mut order_rng = ChaCha8Rng::seed_from_u64(SHUFFLE_SEED);
+        let shuffled_warmup = repetition_order(&config, &mut order_rng, true);
+        assert_eq!(shuffled_warmup, shuffled);
+    }
+
+    #[test]
     fn pr9_engine_configs_and_scenarios_validate() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         for relative in [
@@ -2055,6 +2184,8 @@ final_queue_limit = 0.01
             "bench/e3-engine.toml",
             "bench/e4-latency-L4.toml",
             "bench/e4-latency-L6.toml",
+            "bench/e4r-latency-L4.toml",
+            "bench/e4r-latency-L6.toml",
             "bench/e9-profile-L1.toml",
             "bench/e9-profile-L4.toml",
             "bench/e10-validators.toml",
