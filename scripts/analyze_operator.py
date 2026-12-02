@@ -520,7 +520,8 @@ def e6(root, summary):
                             for pr in ("PR #16", "PR #18") if f"{pr} m1-uniform-100k w4" in prior}
     summary["E6"] = {"label": "separate runs, not paired; different trace size and spend rule",
                      "prior": prior, "engine": engine, "settled_ratio": verdict,
-                     "uniform_concurrent_validators_confirmed": bool(verdict) and all(v >= 1.0 for d in verdict.values() for v in d.values()),
+                     "uniform_concurrent_validators_confirmed": len(verdict) == 2 and all(
+                         len(d) == 2 and all(v >= 1.0 for v in d.values()) for d in verdict.values()),
                      "p99": "not compared: prior submit p99 is per-chunk wall time, engine p99 is queue plus approval"}
 
 
