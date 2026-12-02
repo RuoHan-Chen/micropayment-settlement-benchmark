@@ -21,7 +21,7 @@ Machine: shared Linux cloud-agent VM, 8 logical CPUs, pinned. Raw records: `resu
 
 "Undefined" means more than 1% of payments never finished in at least three of the five runs.
 
-**Result: confirmed.** The highest sustainable grid rate is 42,000/s at L=4 (59% of its closed-loop rate) and 31,000/s at L=6 (29%). L=6 misses at 52,000/s by one run (3/5).
+**Result: not shown at L=4; shown at L=6.** At L=4, 42,000/s passes 5/5 but 21,000/s (2/5) and 35,000/s (0/5) fail, and a real capacity cannot pass at a high rate and fail below it, so no stable sustainable rate is claimed at L=4. L=6 passes 4/5 at 31,000/s (29% of its closed-loop rate) and misses at 52,000/s by one run (3/5). A shuffled-order rerun is planned.
 
 **What explains it.**
 - Failures follow settlement backpressure. Runs that fail the 10 ms limit mostly have dozens to thousands of lane waits for the previous epoch's credits; passing runs mostly have under 20. When the single settlement thread falls behind, a lane stops at the epoch boundary, and arrivals queue behind it.
