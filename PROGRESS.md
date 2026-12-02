@@ -2,17 +2,63 @@
 
 ## Current State
 
-- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed; PRs 1–6 (#22–#27), the paper reference (#28), PR 7 (#29), and PR 8 (#30) are merged to `main`.
-- Repository setup: complete locally.
-- Implementation: Stages 00 through 08 complete.
-- Benchmark machine: the Linux cloud-agent VM (shared, Intel Xeon, 8 logical CPUs, 31 GiB RAM), by owner decision on 2026-11-29. An Apple M4 rerun is optional.
-- The 12-PR core benchmark stack (#3, #4, #7, #8, #10-#15, #19, #20) was merged to `main` on 2026-12-01. Side experiments #16-#18 and unrelated PRs #6/#9 remain unmerged.
+Handoff snapshot, 2026-12-01. Every number below is a shared Linux cloud-agent VM measurement (Intel Xeon, 8 logical CPUs, 31 GiB RAM).
+
+- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed.
+- Merged to `main`: operator PRs 1–6 (#22–#27), the paper reference (#28), PR 7 experiments (#29) and PR 8 report (#30). The 12-PR core benchmark stack (#3, #4, #7, #8, #10–#15, #19, #20) was merged on 2026-12-01. Side experiments #16–#18 and unrelated PRs #6/#9 remain unmerged (E6 copies #16/#18's records; do not merge them).
+- Benchmark machine: the Linux VM, by owner decision on 2026-11-29. An Apple M4 rerun is optional.
+
+### Open PRs awaiting owner review (none merged; never merge without the owner's say-so)
+
+| PR | Branch | Base | Content |
+|---|---|---|---|
+| #31 | `devin/operator-report-corrections` | `main` | Docs-only report corrections after the owner's reviewer (approval-only labels, 4.0x end-to-end lead, E2a/E10/E4 wording, talk order) |
+| #32 | `devin/operator-pr9-hot-payer` | `main` | PR 9: `HotPayer` workload, per-lane counts/busy time, E5 |
+| #33 | `devin/operator-e4-rerun` | #32's branch | E4 rerun: per-lane credit-wait, per-epoch handoff/credit timing, seeded `shuffle_rates`, L6 adds 42,000/s; results |
+| #34 | `devin/operator-pr10-e6` | #33's branch | PR 10 part 1: E6 from recorded PR #16/#18 results (no runs) |
+
+Merge order: #32, then #33, then #34 (each retargets to `main` as its base merges). #31 is independent, but #31 and #32 both edit `PROGRESS.md` and `docs/operator-report.md` is only in #31, so expect a small `PROGRESS.md` conflict with whichever merges second. All checks (Devin Review) passed on every open PR at the time of writing.
+
+### Results so far (detail in `docs/evidence/operator/*.md`; one command regenerates everything: `python3 scripts/analyze_operator.py results/linux-smoke/operator results/linux-smoke/operator/analysis`)
+
+- E2: approval-only speedup 5.75x at 6 lanes on uniform (closed loop, validation deferred); repeated pairs is limited by `sender % L` imbalance across only 100 senders.
+- E10: end-to-end 50,142 settled/s with 3 lanes + 3 validators, 4.0x the old operator's 12,547/s (six worker threads).
+- E5 (#32): the busiest lane caps throughput (hot lane 97–99% busy). The payment-count prediction is refuted (measured 0.67–0.85 of predicted), because Commonware's `admit` is O(distinct receivers this epoch) for the sender. A busy-time model fits within 3–6% (post hoc).
+- E4 rerun (#33): highest sustainable rate 21,000/s at L=4 (PR 7's 42,000/s gives 1/5 here), 52,000/s at L=6 (42,000/s 4/5; 31,000/s only 2/5). R1, R2, R3, R5 confirmed; R4 refuted. Low-rate failures are a slow lane (handoff skew 17–30 ms) with no credit waiting; the cause (VM thread stalls) is inferred, not measured.
+- E6 (#34): uniform throughput through final close confirmed (2 lanes + 2 validators 36,500/s = 1.06x PR #18; 4 lanes + 2 validators 1.70x). Repeated pairs not shown; p99 not comparable.
+
+### Remaining work, in order
+
+1. **E7 (rest of PR 10), deferred by the owner until the usage quota resets.** Design: one signed request covering k = 1, 4, 16, 64 logical payments; prediction "CPU per payment falls at least 4x at k = 16", measured against the most value unproven at once. Commit the predictions before any run.
+   - `payments-client::Client::prepare` builds one `Map::new([(receiver, amount)])` per request, `payments-bench` engine prepares one request per payment, and `Authorizer::authorize` admits one payment per request. All three need a k-payment path.
+   - Commonware can sign one state with an aggregated `k * amount` entry to one receiver, but that loses per-payment identity, duplicate detection and per-payment funds checks (`docs/evidence/operator/pr1-api-probe.md`). E7 must state this caveat.
+2. **Operator report update** (after #31 merges): replace the E4 section with the rerun's results, and add E5, E6 and (later) E7 to `docs/operator-report.md`.
+3. **Claims index:** `report/linux-smoke/claims.csv` has no rows for any operator experiment (E1–E10). Add them all in one pass, citing raw records and config snapshots.
+4. **Follow-up hardening from PR #27's late review (escalated on #27):**
+   - queue samples in `run_open` undercount arrivals due during an enqueue batch;
+   - `slope_with_upper_bound` uses a normal quantile, so it is too tight for few samples;
+   - `scripts/build_report.py` drops censored p99 runs from medians and guesses config paths;
+   - setup does not poll the memory watchdog between trace preparation and signing;
+   - no 4-lane cap on an Apple M4.
+   After fixing the first two, recheck the E3/E4/E4r pass verdicts.
+5. **PR 11 (optional, about 2 h):** robustness tests (malformed input, lane panic, shutdown, randomized lane-count parity).
+6. **Not in the plan, owner to decide:** sharding settlement (E4/E10 show the single settlement thread is the next limit); an E5 chart series for the post-hoc model; per-run VM steal time to test the E4 slow-lane hypothesis.
+
+### Practical notes for the next session
+
+- Run benchmarks one at a time and do not compile or test during a run (it adds noise). An open-loop point takes about 2.75 min including setup (building and signing about 1M requests); E4r took 1 h 35 min (L4) and 2 h 33 min (L6).
+- `EngineBenchConfig::validate` caps `max_run_seconds` at 120 s; keep that bound.
+- Commit code before running so records carry a clean commit; commit predictions before any run.
+- Every PR description in this project uses sections 1–6 (summary with files, line counts, commits and base; what and why; data flow; important code; concepts; weaknesses/risks/results), followed by the repo template.
+- Changing repository visibility failed with HTTP 403 from the integration; the owner must do it in GitHub settings.
 
 ## Active Increment
 
-**Operator Phase 4, E4 rerun instrumentation and randomized rate ordering**
+E7 (operator PR 10, part 2) is next, but it is on hold until the owner authorizes it; see "Remaining work" above.
 
-Status: Implementation and local verification complete on
+## Previous Increment (operator Phase 4, E4 rerun instrumentation)
+
+Status at the time (the run and analysis followed; see "E4 rerun execution" below): implementation and local verification complete on
 `devin/operator-e4-rerun`. The predictions file was copied byte-for-byte from
 `/home/ubuntu/drafts/e4r-predictions.md` (SHA-256
 `66cf76d1bee61fc2da1148b8879f07aa1e220015b697776a1f8bdff2beb6fd43`) and
