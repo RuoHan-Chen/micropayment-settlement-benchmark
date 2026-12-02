@@ -686,6 +686,18 @@ def write_claims(root, output, summary):
                     "paired bootstrap ratio; 95% CI bounds in min/max",
                     [source_for_lanes([1, 4])], ratio["pairs"], ratio["low"], ratio["high"])
 
+    for lanes in (1, 6):
+        lane_source = e2_sources[("uniform", lanes)]
+        if lanes == 1:
+            settled_rate = summary["E6"]["engine"][
+                "e2-scaling-uniform L1 V0 deferred"
+            ]["median_settled_per_second"]
+        else:
+            settled_rate = median(record["settled_throughput"] for record in lane_source["records"])
+        add(f"OP-E2-uniform-L{lanes}-through-final-close", "completion_payments_per_second",
+            settled_rate, "finite-trace completion including deferred validation at final close",
+            [lane_source], summary["E2"]["uniform"]["runs"][lanes])
+
     for series, rates in summary["E3"]["median_p99_ms"].items():
         for rate, p99 in rates.items():
             if p99 is None:
@@ -903,6 +915,13 @@ def write_claims(root, output, summary):
             add(f"OP-E9-{lane_name}-{field}", field, entry[field],
                 "share of self-time samples from perf profile",
                 [profile_source], 1)
+        if lane_name == "L1":
+            l1_rate = summary["E2"]["uniform"]["median_rate"][1]
+            add("OP-E9-L1-inverse-approval-rate", "approval_time_per_payment_us",
+                1_000_000 / l1_rate,
+                "inverse of median L1 approval rate; profile shows signature work dominates",
+                [e2_sources[("uniform", 1)], profile_source],
+                summary["E2"]["uniform"]["runs"][1])
         if lane_name == "L4":
             add("OP-E9-L4-largest-shared-symbol", "largest_shared_symbol_percent",
                 entry["largest_shared_symbol"][0], f"largest shared symbol: {entry['largest_shared_symbol'][1]}",
@@ -926,6 +945,11 @@ def write_claims(root, output, summary):
              "median maximum validator backlog"),
         ):
             add(f"OP-E10-{config}-{suffix}", metric, value, measurement, [evidence], entry["runs"])
+        if config == "L4-V2":
+            add("OP-E10-L4-V2-throughput-per-validator", "settled_rows_per_second_per_validator",
+                entry["median_settled_throughput"] / validators,
+                "median settled throughput divided by two validators",
+                [evidence], entry["runs"])
 
     l3 = summary["E10"]["L3-V3"]["median_settled_throughput"]
     old_validator = summary["E1"]["e-uniform-400k"]["with_validator_median"]
@@ -944,7 +968,7 @@ def write_claims(root, output, summary):
         [e10_source, baseline_source], summary["E10"]["L3-V3"]["runs"])
 
     with (output / "claims.csv").open("w", newline="") as claims_file:
-        writer = csv.writer(claims_file)
+        writer = csv.writer(claims_file, lineterminator="\n")
         writer.writerow(fields)
         writer.writerows(claims)
 

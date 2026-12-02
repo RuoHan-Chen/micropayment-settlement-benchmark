@@ -12,8 +12,6 @@ Claims index: [operator claims CSV](../results/linux-smoke/operator/analysis/cla
 
 Per-experiment notes, with predictions, intervals and explanations, are in `docs/evidence/operator/e*.md`. Predictions were committed before any run (`docs/evidence/operator/pr7-predictions.md`).
 
-The queue-rule recheck is a settled audit of the existing E3/E4/E4r records; it does not require another run.
-
 ## One-paragraph summary
 
 The Bajillion paper says the operator is the bottleneck and must "parallelize up to the number of senders", but publishes no measurement. We built an operator engine that gives each sender to exactly one lane (thread), moved epoch closing to a separate settlement thread and validation to its own stage, and checked every run against a reference ledger. End to end, with validation running alongside, three lanes plus three validator threads complete 50,142 payments/s through the final close, 4.0× the old single-thread operator's 12,547/s, using six worker threads instead of one, on eight pinned CPUs once the driver and settlement threads are counted (E10). Approval alone rose almost in step with lanes: 18,336/s at one lane to 105,427/s at six (5.75×, approval only; validation deferred and excluded) on uniform traffic, with no shared hot spot in the profile; signature cryptography is 86–91% of CPU. Moving the close off the approval thread removes the old operator's ~34 ms p99 floor at 2,000–8,000 payments/s. The costs: one lane is probably slower than the old single-thread operator (0.87×; the 95% interval 0.78–0.99 overlaps the ±10% band), a single settlement thread starts to fall behind at four or more lanes, validation needs its own cores (modeled at V × 32,000/s), and at high load on this shared VM tail latency is erratic. Under scheduled load, 10 ms p99 pass/fail does not reproduce between runs: L4 at 42,000/s changed from 5/5 in PR 7 to 1/5 in the rerun, and L6 at 31,000/s changed from 4/5 to 2/5. L6 also fails at its lowest tested rate, so no single highest sustainable rate is reported. E5 confirms that the busiest lane caps hot-payer throughput but refutes the ±15% prediction; at 50% hot share, L4 to L6 adds only 3%. E6 found 2 lanes plus 2 validators comparable to PR #18 in unpaired runs (1.06×), and 4 lanes plus 2 validators faster in unpaired runs with different traces and harnesses (1.70×); repeated pairs and p99 are not compared.
@@ -34,14 +32,14 @@ Approval only (closed loop; validation deferred and excluded from the timing):
 - 4 lanes reach 3.86× one lane on uniform (paired bootstrap 95% interval 3.01–4.47) and 3.55× on repeated pairs (3.48–4.04): the ≥ 3× prediction holds. An Amdahl fit gives a parallel fraction of 0.991 (uniform) and 0.949 (repeated pairs).
 - Closed-loop p99 stays at 17–21 ms at every lane count (L4/L1 = 1.10×); it is measured from submit to outcome, so it is mostly time waiting in a 256-deep lane queue plus the approval itself, not latency from a scheduled arrival; it is descriptive only and not a latency result (E3 and E4 measure latency).
 - Repeated pairs has only about 100 active senders, so `sender % 6` spreads them unevenly; that is why it scales less at six lanes (inference).
-- E10, with validators running alongside, is the end-to-end test.
+- Through the final close, including the deferred validation that runs single-threaded at shutdown, uniform runs complete at 10,700/s (L=1) to 21,746/s (L=6); at one lane that is below the old operator's 12,547/s with validator. E10, with validators running alongside, is the end-to-end test.
 - **Probably slower:** one lane is 0.87× the old operator's operator-only rate (E1: 20,980/s uniform); the 95% interval (0.78–0.99) overlaps the ±10% band, so the prediction is not cleanly refuted. Likely cost: the driver-to-lane channel, outcome sink and separate settlement thread (hypothesis; not measured).
 
 ### 2. Where the time goes (E9)
 
 ![E9 profile](../results/linux-smoke/operator/analysis/e9-profile.png)
 
-At four lanes, 90.7% of self-time samples are ed25519 field arithmetic and SHA-2; the largest synchronization or allocator symbol is `malloc` at 0.32%. The lanes do not contend. The remaining levers are fewer signatures per payment (E7, Phase 4) or more cores.
+At four lanes, 90.7% of self-time samples are ed25519 field arithmetic and SHA-2; the largest synchronization or allocator symbol is `malloc` at 0.32%. The lanes do not contend. Each approval costs about 54 µs of mostly signature work, so the remaining levers are fewer signatures per payment (E7, Phase 4) or more cores.
 
 ### 3. Closing an epoch no longer stalls approvals (E3)
 
@@ -62,7 +60,7 @@ The old adapter assembles and checks each 1,000-payment close on the approval th
 
 | L | Rerun rates passing Amendment 1 | Result |
 |---|---|---|
-| 4 | 21,000/s: 4/5; 35,000/s: 2/5; 42,000/s: 1/5; 0/5 at ≥49,000/s | Pass/fail is not monotonic across runs |
+| 4 | 21,000/s: 4/5; 35,000/s: 2/5; 42,000/s: 1/5; 0/5 at ≥49,000/s | Monotonic in the rerun (R1), but 42,000/s went from 5/5 in PR 7 to 1/5 |
 | 6 | 31,000/s: 2/5; 42,000/s: 4/5; 52,000/s: 5/5; 63,000/s: 2/5; 0/5 at 73,000–94,000/s | The lowest tested rate also fails in some runs |
 
 At 10 ms p99, the same offered rate does not produce a repeatable pass/fail result: L4 at 42,000/s went from 5/5 in PR 7 to 1/5 in the rerun, and L6 at 31,000/s from 4/5 to 2/5. No single highest sustainable rate is reported.
@@ -71,7 +69,7 @@ Two p99 failure modes stand out:
 - **Credit wait (W):** 22 of 33 failures at ≥49,000/s.
 - **Slow-lane skew (S):** 5 of 7 failures at ≤35,000/s had 17–30 ms skew. The explanation that VM thread stalls cause this is an inference, not measured.
 
-The queue-rule recheck found no E3/E4/E4r run that failed only on queue criteria; every failure was decided by p99 or correctness. Among p99-passing runs, final queue depth used at most 1.6% of its limit, and the queue-slope upper bound used at most 62% of its limit (E4 L6; at most 31% elsewhere). The undercount fix in Branch A therefore cannot change any recorded verdict, and no reruns are needed.
+The queue-rule recheck found no E3/E4/E4r run that failed only on queue criteria; every failure was decided by p99 or correctness. Among p99-passing runs, final queue depth used at most 1.6% of its limit, and the queue-slope upper bound used at most 62% of its limit (E4 L6; at most 31% elsewhere). The open-loop queue-sampling fix therefore cannot change any recorded verdict, and no reruns are needed.
 
 ### 5. Validation needs its own cores (E10)
 
@@ -83,7 +81,7 @@ The queue-rule recheck found no E3/E4/E4r run that failed only on queue criteria
 | (3, 3) | 51,335 | 50,142 | 96,000 |
 | (4, 2) | 72,976 | 58,562 | 64,000 |
 
-The validator becomes the bottleneck when lanes approve faster than the modeled V × 32,000/s capacity, as at (4, 2), where 70 closes queue. With validation deferred to the end (operator mode), the whole run still includes a final close; E10 is the end-to-end measurement with validators running alongside.
+Each validator checks about 29,000–31,000 rows/s (E1, E10). The validator becomes the bottleneck when the lanes approve faster than V × ~30,000/s, as at (4, 2), where 70 closes queue. With validation deferred to the end (operator mode) the whole run, including the final close, completes at only 10,700–21,700/s.
 
 ### 6. Settlement is the next bottleneck
 
@@ -150,7 +148,7 @@ At the measured 17,673 approvals/s per lane (E2, L=4), 1,000,000 approvals/s nee
 
 ## Suggested talk order
 
-1. Approval is the bottleneck: the profile is dominated by signature work.
+1. Approval is the bottleneck: about 54 µs of signature work per payment.
 2. The lanes design: one lane per sender, settlement and validation on their own threads.
 3. E2 scaling chart (approval only), with the 4.0× end-to-end figure from E10.
 4. E9 profile: 91% signature work, no lock contention.
@@ -179,7 +177,7 @@ At the measured 17,673 approvals/s per lane (E2, L=4), 1,000,000 approvals/s nee
 | Section | Content |
 |---|---|
 | Project overview | Bajillion moves the cost of micropayments from settlement to approval; this project tests whether the approving operator scales with senders, as the paper requires, by building and measuring a sender-sharded operator engine. |
-| Performance challenge | The profile is dominated by signature work; the old operator also stalls ~32 ms per 1,000-payment close. Trade-offs: throughput vs tail latency, throughput vs provability, settlement size vs delay. |
+| Performance challenge | Approval is ~54 µs of signature work per payment on one core; the old operator also stalls ~32 ms per 1,000-payment close. Trade-offs: throughput vs tail latency, throughput vs provability, settlement size vs delay. |
 | Experimental setup | Shared Linux VM, 8 logical CPUs, pinned threads (driver CPU 0, settlement CPU 1, lanes CPU 2+, validators after), 400,000-payment uniform and repeated-pairs traces, deferred spend rule, closed- and open-loop drivers, answer-key check on every run, 1 warm-up + 5 runs, medians with paired bootstrap intervals. |
 | Performance engineering approach | Predictions committed first; baseline (E1); scaling curve and Amdahl fit (E2); interference (E3); shuffled latency rerun (E4); hot payer (E5); earlier-attempt comparison (E6); profile (E9); validator scaling (E10); projection (E8). |
 | Progress and next steps | Engine and experiments (PRs 4–10) are complete. Next: owner review, then an owner decision on E7 or settlement sharding; robustness tests remain optional. |
