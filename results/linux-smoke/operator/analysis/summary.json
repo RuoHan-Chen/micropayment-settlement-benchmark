@@ -1291,6 +1291,146 @@
       }
     }
   },
+  "E6": {
+    "engine": {
+      "e10-validators L2 V2 concurrent_2": {
+        "median_approval_per_second": 37115.20048608627,
+        "median_cpu_seconds_per_million_accepted": 94.48397540310859,
+        "median_settled_per_second": 36499.96142923252,
+        "runs": 5,
+        "scenario": "e-uniform-400k-deferred"
+      },
+      "e10-validators L3 V3 concurrent_3": {
+        "median_approval_per_second": 51335.47551311112,
+        "median_cpu_seconds_per_million_accepted": 97.29894819248223,
+        "median_settled_per_second": 50142.39433305904,
+        "runs": 5,
+        "scenario": "e-uniform-400k-deferred"
+      },
+      "e10-validators L4 V2 concurrent_2": {
+        "median_approval_per_second": 72976.29338262939,
+        "median_cpu_seconds_per_million_accepted": 90.92287334116165,
+        "median_settled_per_second": 58561.5152936606,
+        "runs": 5,
+        "scenario": "e-uniform-400k-deferred"
+      },
+      "e2-scaling-repeated-pairs L1 V0 deferred": {
+        "median_approval_per_second": 19279.065231719585,
+        "median_cpu_seconds_per_million_accepted": 62.034532221487,
+        "median_settled_per_second": 17999.974692902357,
+        "runs": 5,
+        "scenario": "e-repeated-pairs-400k-deferred"
+      },
+      "e2-scaling-repeated-pairs L4 V0 deferred": {
+        "median_approval_per_second": 68500.38156399879,
+        "median_cpu_seconds_per_million_accepted": 56.36871997939316,
+        "median_settled_per_second": 54960.48711522285,
+        "runs": 5,
+        "scenario": "e-repeated-pairs-400k-deferred"
+      },
+      "e2-scaling-uniform L1 V0 deferred": {
+        "median_approval_per_second": 18336.34377686067,
+        "median_cpu_seconds_per_million_accepted": 106.16651893379797,
+        "median_settled_per_second": 10699.931245503527,
+        "runs": 5,
+        "scenario": "e-uniform-400k-deferred"
+      },
+      "e2-scaling-uniform L4 V0 deferred": {
+        "median_approval_per_second": 70692.26534772581,
+        "median_cpu_seconds_per_million_accepted": 97.13332828263673,
+        "median_settled_per_second": 19238.887724802476,
+        "runs": 5,
+        "scenario": "e-uniform-400k-deferred"
+      }
+    },
+    "label": "separate runs, not paired; different trace size and spend rule",
+    "p99": "not compared: prior submit p99 is per-chunk wall time, engine p99 is queue plus approval",
+    "prior": {
+      "PR #16 m1-repeated-pairs-100k w1": {
+        "commits": [
+          "f679d5c"
+        ],
+        "median_completion_per_second": 20397.616846871217,
+        "median_cpu_seconds_per_million_accepted": 50.401676175089726,
+        "median_submit_p99_us": 60.768,
+        "runs": 5
+      },
+      "PR #16 m1-repeated-pairs-100k w4": {
+        "commits": [
+          "f679d5c"
+        ],
+        "median_completion_per_second": 49739.94551701279,
+        "median_cpu_seconds_per_million_accepted": 71.78267279244642,
+        "median_submit_p99_us": 330.38,
+        "runs": 5
+      },
+      "PR #16 m1-uniform-100k w1": {
+        "commits": [
+          "f679d5c"
+        ],
+        "median_completion_per_second": 12625.556964162231,
+        "median_cpu_seconds_per_million_accepted": 81.07482271652839,
+        "median_submit_p99_us": 61.397,
+        "runs": 5
+      },
+      "PR #16 m1-uniform-100k w4": {
+        "commits": [
+          "f679d5c"
+        ],
+        "median_completion_per_second": 31371.991738732926,
+        "median_cpu_seconds_per_million_accepted": 105.9201971836675,
+        "median_submit_p99_us": 392.523,
+        "runs": 5
+      },
+      "PR #18 m1-repeated-pairs-100k w1": {
+        "commits": [
+          "84cf890"
+        ],
+        "median_completion_per_second": 20420.93015134014,
+        "median_cpu_seconds_per_million_accepted": 50.207260059576846,
+        "median_submit_p99_us": 61.52,
+        "runs": 5
+      },
+      "PR #18 m1-repeated-pairs-100k w4": {
+        "commits": [
+          "84cf890"
+        ],
+        "median_completion_per_second": 61920.44091360456,
+        "median_cpu_seconds_per_million_accepted": 59.50872923713876,
+        "median_submit_p99_us": 206.343,
+        "runs": 5
+      },
+      "PR #18 m1-uniform-100k w1": {
+        "commits": [
+          "84cf890"
+        ],
+        "median_completion_per_second": 12556.995354774144,
+        "median_cpu_seconds_per_million_accepted": 81.78078469402165,
+        "median_submit_p99_us": 61.47,
+        "runs": 5
+      },
+      "PR #18 m1-uniform-100k w4": {
+        "commits": [
+          "84cf890"
+        ],
+        "median_completion_per_second": 34500.78900140637,
+        "median_cpu_seconds_per_million_accepted": 96.32086793138969,
+        "median_submit_p99_us": 229.191,
+        "runs": 5
+      }
+    },
+    "settled_ratio": {
+      "e10-validators L2 V2 concurrent_2": {
+        "over PR #16 uniform w4": 1.1634569374238497,
+        "over PR #18 uniform w4": 1.0579457016981455
+      },
+      "e10-validators L4 V2 concurrent_2": {
+        "over PR #16 uniform w4": 1.8666814584602407,
+        "over PR #18 uniform w4": 1.6973964071161805
+      }
+    },
+    "uniform_concurrent_validators_confirmed": true
+  },
   "E8": {
     "label": "projection, not a measurement",
     "lane_cores_for_1m_per_second": 56.583276548354114,

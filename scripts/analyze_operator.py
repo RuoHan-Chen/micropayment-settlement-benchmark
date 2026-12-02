@@ -488,6 +488,46 @@ def e5(root, output, summary):
         plt.close(figure)
 
 
+def e6(root, summary):
+    """E6: engine vs the recorded PR #16 / PR #18 runs (separate runs, never paired)."""
+    prior = {}
+    for label, folder in (("PR #16", "pr16-m4-workers"), ("PR #18", "pr18-m4-spin-pool")):
+        records = [r for r in valid(load(root / "e6-prior" / folder / "records.jsonl"))
+                   if r["strategy"] == "bajillion-partial"]
+        for scenario in ("m1-uniform-100k", "m1-repeated-pairs-100k"):
+            for workers in (1, 4):
+                rows = [r for r in records if r["scenario"] == scenario and r["workers"] == workers]
+                if rows:
+                    prior[f"{label} {scenario} w{workers}"] = {
+                        "runs": len(rows), "commits": sorted({r["commit"][:7] for r in rows}),
+                        "median_completion_per_second": median(r["completion_payments_per_second"] for r in rows),
+                        "median_cpu_seconds_per_million_accepted": median(r["cpu_seconds_per_million_accepted"] for r in rows),
+                        "median_submit_p99_us": median(r["submit_p99_us"] for r in rows)}
+    engine = {}
+    for folder in ("e2-scaling-uniform", "e2-scaling-repeated-pairs", "e10-validators"):
+        records = valid(load(root / folder / "records.jsonl"))
+        for lanes, validators, mode in sorted({(r["lanes"], r["validators"], r["validator_mode"]) for r in records}):
+            if folder.startswith("e2") and lanes not in (1, 4):
+                continue
+            rows = [r for r in records if (r["lanes"], r["validators"], r["validator_mode"]) == (lanes, validators, mode)]
+            engine[f"{folder} L{lanes} V{validators} {mode}"] = {
+                "runs": len(rows), "scenario": rows[0]["scenario"],
+                "median_approval_per_second": median(r["accepted_per_second"] for r in rows),
+                "median_settled_per_second": median(r["settled_throughput"] for r in rows),
+                "median_cpu_seconds_per_million_accepted": median(1e6 * r["cpu_seconds"] / r["accepted"] for r in rows)}
+    verdict = {}
+    for key in ("e10-validators L2 V2 concurrent_2", "e10-validators L4 V2 concurrent_2"):
+        if key in engine:
+            settled = engine[key]["median_settled_per_second"]
+            verdict[key] = {f"over {pr} uniform w4": settled / prior[f"{pr} m1-uniform-100k w4"]["median_completion_per_second"]
+                            for pr in ("PR #16", "PR #18") if f"{pr} m1-uniform-100k w4" in prior}
+    summary["E6"] = {"label": "separate runs, not paired; different trace size and spend rule",
+                     "prior": prior, "engine": engine, "settled_ratio": verdict,
+                     "uniform_concurrent_validators_confirmed": len(verdict) == 2 and all(
+                         len(d) == 2 and all(v >= 1.0 for v in d.values()) for d in verdict.values()),
+                     "p99": "not compared: prior submit p99 is per-chunk wall time, engine p99 is queue plus approval"}
+
+
 def e8(root, summary, scaling):
     uniform = scaling.get("uniform")
     if not uniform or 4 not in uniform["median_rate"]:
@@ -525,6 +565,7 @@ def main():
     e4(root, output, summary)
     e4r(root, output, summary)
     e5(root, output, summary)
+    e6(root, summary)
     e8(root, summary, scaling)
     e9(root, output, summary)
     e10(root, output, summary)
