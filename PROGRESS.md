@@ -670,3 +670,11 @@ owner-authorized operator increment.
 - Results: R1, R2, R3 and R5 confirmed; R4 refuted. Highest sustainable rate is 21,000/s at L=4 (PR 7's 42,000/s did not reproduce: 1/5) and 52,000/s at L=6 (42,000/s also 4/5; 31,000/s only 2/5). Low-rate failures are mostly a slow lane (skew p99 17–30 ms) with no credit waiting, the late lane varying; this is attributed by inference to per-thread stalls on the shared VM.
 - Risks: the slow-lane cause is not measured; per-run VM steal time is not recorded. `docs/operator-report.md` E4 text (PR #31) still reflects PR 7's runs and needs an update once both PRs merge.
 - Recommended next increment: owner review, then PR 10 (E6 and E7).
+
+## Operator Phase 4, PR 10 (E6 only; E7 deferred by owner)
+
+- Owner decision (2026-12-01): do only E6 now; E7 waits for the quota reset.
+- No benchmark runs. Copied PR #16 (`f679d5c`) and PR #18 (`84cf890`) records to `results/linux-smoke/operator/e6-prior/`; added `e6()` to `scripts/analyze_operator.py`. Running `python3 scripts/analyze_operator.py results/linux-smoke/operator results/linux-smoke/operator/analysis` adds block `E6`; all other blocks are unchanged. Medians reproduce PR #16/#18's published values (31,371.99/s, 34,500.79/s, p99 392.52/229.19 µs).
+- Result (`docs/evidence/operator/e6-prior-comparison.md`): uniform throughput through final close confirmed (2 lanes + 2 validators 36,500/s = 1.06× PR #18; 4 lanes + 2 validators 58,562/s = 1.70×). Repeated pairs not shown (deferred validation 54,960/s < PR #18 61,920/s). p99 not tested (metrics differ).
+- Risks: separate, unpaired runs with different trace sizes, spend rules and thread counts.
+- Recommended next increment: E7 (safety dial), after the owner's go-ahead.
