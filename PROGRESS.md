@@ -17,7 +17,7 @@ Handoff snapshot, 2026-12-01. Every number below is a shared Linux cloud-agent V
 | #33 | `devin/operator-e4-rerun` | #32's branch | E4 rerun: per-lane credit-wait, per-epoch handoff/credit timing, seeded `shuffle_rates`, L6 adds 42,000/s; results |
 | #34 | `devin/operator-pr10-e6` | #33's branch | PR 10 part 1: E6 from recorded PR #16/#18 results (no runs) |
 
-Merge order: #32, then #33, then #34 (each retargets to `main` as its base merges). #31 is independent, but #31 and #32 both edit `PROGRESS.md` and `docs/operator-report.md` is only in #31, so expect a small `PROGRESS.md` conflict with whichever merges second. All checks (Devin Review) passed on every open PR at the time of writing.
+Merge order: #32, then #33, then #34 (each retargets to `main` as its base merges). #31 is independent of the stack, but it also edits `PROGRESS.md`, so expect a small `PROGRESS.md` conflict with whichever merges second. All checks (Devin Review) passed on every open PR at the time of writing.
 
 ### Results so far (detail in `docs/evidence/operator/*.md`; one command regenerates everything: `python3 scripts/analyze_operator.py results/linux-smoke/operator results/linux-smoke/operator/analysis`)
 
