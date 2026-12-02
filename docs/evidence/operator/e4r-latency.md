@@ -36,9 +36,7 @@ Runs that failed the p99 condition, by class (W = a lane waited for credits ≥ 
 | R5 | At 42,000/s, L=6 passes at least as many runs as L=4 | **Confirmed.** 4/5 against 1/5 |
 
 **What this shows**
-- **Highest sustainable rates:**
-  - **L=4: 21,000/s.** PR 7's 5/5 at 42,000/s did not reproduce (1/5). The ascending order was likely flattering it.
-  - **L=6: 52,000/s (5/5),** with 42,000/s also sustainable (4/5).
+- **No single highest sustainable rate can be named from these runs.** At 10 ms p99, pass/fail does not reproduce between runs: L=4 at 42,000/s changed from 5/5 in PR 7 to 1/5 in the rerun, and L=6 at 31,000/s changed from 4/5 to 2/5.
 - **L=6 is still non-monotonic at its lowest rate:** 31,000/s passes 2/5. So shuffling does not explain every low-rate failure.
 - **Two failure modes:**
   - **Overload (W):** at high rates, lanes spend 1.4–6% of the run blocked waiting for credits. This is the settlement-paced regime PR 7 described.
