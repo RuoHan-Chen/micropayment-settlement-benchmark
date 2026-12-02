@@ -10,6 +10,7 @@ bootstrap intervals (pairs by repetition index, 10,000 resamples, seed 7).
 Machine: shared Linux cloud-agent VM, 8 logical CPUs. Closed-loop rates are finite-trace
 completion rates, never sustainable throughput.
 """
+import csv
 import json
 import random
 import re
@@ -542,6 +543,436 @@ def e8(root, summary, scaling):
                      "median_rate_per_lane_L4": lane_rate}
 
 
+def write_claims(root, output, summary):
+    fields = [
+        "claim", "metric", "median", "min", "max", "runs", "measurement", "layer",
+        "scenario_file", "bench_config", "raw_file", "record_filter", "commit", "hardware", "os",
+    ]
+    layer = "native-guarantee (partial: accountability work kept; no QMDB, certificates or challenges)"
+    record_cache = {}
+    claims = []
+
+    def value_text(value):
+        if value is None:
+            return ""
+        if isinstance(value, bool):
+            return str(value).lower()
+        if isinstance(value, float):
+            if value == float("inf"):
+                return "censored"
+            return format(value, ".12g")
+        return str(value)
+
+    def source(folder, filter_text, predicate, record_name="records.jsonl", bench_config=None, extra_raw=()):
+        folder = Path(folder)
+        record_path = root / folder / record_name
+        cache_key = record_path.as_posix()
+        if cache_key not in record_cache:
+            record_cache[cache_key] = load(record_path) or []
+        records = [record for record in record_cache[cache_key] if predicate(record)]
+        if not records:
+            raise ValueError(f"no records match claims filter in {record_path}: {filter_text}")
+
+        config_path = Path(bench_config) if bench_config else record_path.parent / "bench.toml"
+        raw_paths = [record_path, *[Path(path) for path in extra_raw]]
+        if not config_path.is_file():
+            raise ValueError(f"claims config does not exist: {config_path}")
+        missing_raw = [path for path in raw_paths if not path.is_file()]
+        if missing_raw:
+            raise ValueError(f"claims raw file does not exist: {missing_raw[0]}")
+
+        scenarios = sorted({record.get("scenario") for record in records if record.get("scenario")})
+        scenario_paths = [Path("scenarios") / f"{scenario}.toml" for scenario in scenarios]
+        missing_scenarios = [path for path in scenario_paths if not path.is_file()]
+        if missing_scenarios:
+            raise ValueError(f"claims scenario file does not exist: {missing_scenarios[0]}")
+        return {
+            "records": records,
+            "scenario_file": [path.as_posix() for path in scenario_paths],
+            "bench_config": config_path.as_posix(),
+            "raw_file": [path.as_posix() for path in raw_paths],
+            "record_filter": f"{folder.as_posix()}: {filter_text}",
+        }
+
+    def add(claim, metric, value, measurement, sources, runs=None, minimum=None, maximum=None):
+        records = [record for item in sources for record in item["records"]]
+        claims.append([
+            claim,
+            metric,
+            value_text(value),
+            value_text(minimum),
+            value_text(maximum),
+            value_text(runs),
+            measurement,
+            layer,
+            "; ".join(dict.fromkeys(path for item in sources for path in item["scenario_file"])),
+            "; ".join(dict.fromkeys(item["bench_config"] for item in sources)),
+            "; ".join(dict.fromkeys(path for item in sources for path in item["raw_file"])),
+            "; ".join(item["record_filter"] for item in sources),
+            "; ".join(sorted({record["commit"][:12] for record in records if record.get("commit")})),
+            "; ".join(sorted({record["hardware"] for record in records if record.get("hardware")})),
+            "; ".join(sorted({record["os"] for record in records if record.get("os")})),
+        ])
+
+    def engine_source(folder, filter_text, predicate):
+        return source(folder, filter_text, lambda record: record.get("valid") and predicate(record))
+
+    for scenario, entry in summary["E1"].items():
+        baseline = source(
+            "e1-baseline",
+            f"scenario={scenario}, strategy=bajillion-partial, valid=true",
+            lambda record: record.get("scenario") == scenario
+            and record.get("strategy") == "bajillion-partial" and record.get("valid"),
+        )
+        workload = "uniform" if "uniform" in scenario else "repeated-pairs"
+        add(f"OP-E1-{workload}-operator-only", "accepted_per_second",
+            entry["operator_only_median"], "operator-only rate", [baseline], entry["runs"])
+        add(f"OP-E1-{workload}-with-validator", "completion_payments_per_second",
+            entry["with_validator_median"], "through-final-close rate", [baseline], entry["runs"])
+
+    e2_sources = {}
+    for workload, entry in summary["E2"].items():
+        folder = f"e2-scaling-{workload}"
+        scenario = entry["scenario"]
+
+        def source_for_lanes(lanes):
+            selected_lanes = set(lanes)
+            filter_text = f"scenario={scenario}, valid=true, lanes={','.join(map(str, sorted(selected_lanes)))}, driver=closed"
+            return engine_source(
+                folder, filter_text,
+                lambda record: record.get("scenario") == scenario
+                and record.get("lanes") in selected_lanes and record.get("driver") == "closed",
+            )
+
+        for lanes, rate in entry["median_rate"].items():
+            lane_source = source_for_lanes([lanes])
+            e2_sources[(workload, lanes)] = lane_source
+            add(f"OP-E2-{workload}-L{lanes}-approval-rate", "accepted_per_second",
+                rate, "closed-loop approval rate", [lane_source], entry["runs"][lanes])
+            add(f"OP-E2-{workload}-L{lanes}-p99", "latency_p99_ms",
+                entry["median_p99_ms"][lanes], "closed-loop submit-to-outcome p99", [lane_source],
+                entry["runs"][lanes])
+            add(f"OP-E2-{workload}-L{lanes}-backpressure", "backpressure_events_per_run",
+                entry["backpressure_median"][lanes], "median backpressure events per run", [lane_source],
+                entry["runs"][lanes])
+            if lanes != 1:
+                speed_sources = source_for_lanes([1, lanes])
+                add(f"OP-E2-{workload}-L{lanes}-speedup", "speedup_over_L1",
+                    entry["speedup"][lanes], "approval-only speedup over one lane",
+                    [speed_sources], entry["runs"][lanes])
+
+        all_lanes = source_for_lanes(entry["median_rate"].keys())
+        add(f"OP-E2-{workload}-amdahl-fraction", "amdahl_parallel_fraction",
+            entry["amdahl_parallel_fraction"], "Amdahl fit to lane speedups", [all_lanes],
+            sum(entry["runs"].values()))
+
+        if "a_L1_over_E1_operator_only" in entry:
+            ratio = entry["a_L1_over_E1_operator_only"]
+            baseline_scenario = WORKLOAD_BASELINE[scenario]
+            baseline_source = source(
+                "e1-baseline",
+                f"scenario={baseline_scenario}, strategy=bajillion-partial, valid=true",
+                lambda record: record.get("scenario") == baseline_scenario
+                and record.get("strategy") == "bajillion-partial" and record.get("valid"),
+            )
+            add(f"OP-E2-{workload}-L1-over-E1", "paired_rate_ratio", ratio["ratio"],
+                "paired bootstrap ratio; 95% CI bounds in min/max",
+                [e2_sources[(workload, 1)], baseline_source], ratio["pairs"], ratio["low"], ratio["high"])
+        for key, label_text in (("b_L4_over_L1", "L4-over-L1"), ("c_p99_L4_over_L1", "L4-over-L1-p99")):
+            if key in entry:
+                ratio = entry[key]
+                metric = "paired_rate_ratio" if key == "b_L4_over_L1" else "paired_p99_ratio"
+                add(f"OP-E2-{workload}-{label_text}", metric, ratio["ratio"],
+                    "paired bootstrap ratio; 95% CI bounds in min/max",
+                    [source_for_lanes([1, 4])], ratio["pairs"], ratio["low"], ratio["high"])
+
+    for lanes in (1, 6):
+        lane_source = e2_sources[("uniform", lanes)]
+        if lanes == 1:
+            settled_rate = summary["E6"]["engine"][
+                "e2-scaling-uniform L1 V0 deferred"
+            ]["median_settled_per_second"]
+        else:
+            settled_rate = median(record["settled_throughput"] for record in lane_source["records"])
+        add(f"OP-E2-uniform-L{lanes}-through-final-close", "completion_payments_per_second",
+            settled_rate, "finite-trace completion including deferred validation at final close",
+            [lane_source], summary["E2"]["uniform"]["runs"][lanes])
+
+    for series, rates in summary["E3"]["median_p99_ms"].items():
+        for rate, p99 in rates.items():
+            if p99 is None:
+                continue
+            if series.startswith("old adapter"):
+                inline = source(
+                    "e3-inline-close", f"phase=confirmed, strategy=bajillion-partial, offered_rate={rate}",
+                    lambda record: record.get("phase") == "confirmed"
+                    and record.get("strategy") == "bajillion-partial"
+                    and record.get("offered_rate") == rate,
+                    record_name="points.jsonl", bench_config=Path("bench/e3-inline-close.toml"),
+                )
+                evidence = inline
+            else:
+                validator_mode = "deferred" if series.endswith("deferred") else "concurrent_1"
+                engine = engine_source(
+                    "e3-engine",
+                    f"valid=true, lanes=1, validator_mode={validator_mode}, offered_rate={rate}",
+                    lambda record: record.get("lanes") == 1 and record.get("validator_mode") == validator_mode
+                    and record.get("offered_rate") == rate,
+                )
+                evidence = engine
+            add(f"OP-E3-{series.split(',')[0].replace(' ', '-')}-{int(rate)}", "latency_p99_ms",
+                p99, "scheduled-arrival p99", [evidence])
+
+    for lanes, rate in ((4, 42_000.0), (6, 31_000.0)):
+        entry = summary["E4"][f"L{lanes}"]["points"][rate]
+        old = source(
+            f"e4-latency-L{lanes}",
+            f"lanes={lanes}, offered_rate={rate}, measured repetitions",
+            lambda record: record.get("lanes") == lanes and record.get("offered_rate") == rate,
+        )
+        add(f"OP-E4-PR7-L{lanes}-{int(rate)}-passes", "amendment_pass_runs",
+            entry["passes"], "Amendment 1 passes / runs", [old], entry["runs"])
+
+    all_e4r = []
+    passing_e4r = []
+    for lane_name, entry in summary["E4r"]["lanes"].items():
+        lanes = int(lane_name[1:])
+        folder = f"e4r-latency-{lane_name}"
+        for rate, point in entry["points"].items():
+            rate_source = source(
+                folder,
+                f"lanes={lanes}, offered_rate={rate}, repetition!=null, warmup=false",
+                lambda record: record.get("lanes") == lanes and record.get("offered_rate") == rate
+                and record.get("repetition") is not None and not record.get("warmup"),
+            )
+            add(f"OP-E4r-L{lanes}-{int(rate)}-passes", "amendment_pass_runs",
+                point["passes"], "Amendment 1 passes / runs", [rate_source], point["runs"])
+            all_e4r.extend(point["detail"])
+            passing_e4r.extend(run for run in point["detail"] if run["pass"])
+
+    e4r_all_source = [
+        source(
+            f"e4r-latency-L{lanes}",
+            f"lanes={lanes}, measured repetitions",
+            lambda record, lanes=lanes: record.get("lanes") == lanes
+            and record.get("repetition") is not None and not record.get("warmup"),
+        )
+        for lanes in (4, 6)
+    ]
+    add("OP-E4r-R2-passing-runs", "amendment_pass_runs", len(passing_e4r),
+        "passing runs / measured runs", e4r_all_source, len(all_e4r))
+    if passing_e4r:
+        max_wait = max(run["wait_fraction"] for run in passing_e4r) * 100
+        add("OP-E4r-R2-max-passing-wait", "max_credit_wait_percent", max_wait,
+            "maximum credit-wait fraction among passing runs", e4r_all_source, len(passing_e4r))
+    slow_lane_skews = [
+        run["lane_skew_p99_ms"]
+        for lane_entry in summary["E4r"]["lanes"].values()
+        for rate, point in lane_entry["points"].items() if rate <= 35_000
+        for run in point["detail"] if run["p99_class"] == "S" and run["lane_skew_p99_ms"] is not None
+    ]
+    if slow_lane_skews:
+        add("OP-E4r-S-low-rate-lane-skew", "lane_skew_p99_ms", median(slow_lane_skews),
+            "per-run p99 skew among low-rate S failures; min/max give the observed range",
+            e4r_all_source, len(slow_lane_skews), min(slow_lane_skews), max(slow_lane_skews))
+
+    failure_classes = summary["E4r"]["p99_failure_classes"]
+    for label, threshold, category, claim_name in (
+        ("high", 49_000, "W", "R3-W-high-rate"),
+        ("low", 35_000, "S", "R4-S-low-rate"),
+    ):
+        grouped = [
+            counts for key, counts in failure_classes.items()
+            if (int(key.split()[-1]) >= threshold if label == "high" else int(key.split()[-1]) <= threshold)
+        ]
+        category_count = sum(counts[category] for counts in grouped)
+        total = sum(sum(counts.values()) for counts in grouped)
+        selected_sources = [
+            source(
+                f"e4r-latency-L{lanes}",
+                f"valid=true, p99 failed, offered_rate {'>=' if label == 'high' else '<='} {threshold}",
+                lambda record, lanes=lanes, threshold=threshold, label=label: record.get("lanes") == lanes
+                and record.get("valid") and not record.get("pass_p99")
+                and (record.get("offered_rate", 0) >= threshold if label == "high"
+                     else record.get("offered_rate", 0) <= threshold),
+            )
+            for lanes in (4, 6)
+            if any(key.startswith(f"L{lanes} ") and
+                   (int(key.split()[-1]) >= threshold if label == "high"
+                    else int(key.split()[-1]) <= threshold)
+                   for key in failure_classes)
+        ]
+        add(f"OP-E4r-{claim_name}-count", f"{category}_failure_count", category_count,
+            f"{category} failures / p99 failures", selected_sources, total)
+        if total:
+            add(f"OP-E4r-{claim_name}-share", f"{category}_failure_percent",
+                100 * category_count / total, "share of p99 failures", selected_sources, total)
+
+    for share, entry in summary["E5"]["shares"].items():
+        share_value = int(share.rstrip("%"))
+        folder = f"e5-hot-payer-{share_value}"
+        scenario = f"e5-hot-payer-{share_value}-400k-deferred"
+        for lanes, rate in entry["median_rate"].items():
+            rate_source = engine_source(
+                folder, f"scenario={scenario}, valid=true, lanes={lanes}",
+                lambda record, scenario=scenario, lanes=lanes: record.get("scenario") == scenario
+                and record.get("lanes") == lanes,
+            )
+            runs = entry.get(f"L{lanes}", {}).get("runs", len(rate_source["records"]))
+            add(f"OP-E5-{share_value}-L{lanes}-median-rate", "accepted_per_second",
+                rate, "finite-trace approval rate", [rate_source], runs)
+
+        for lanes in (4, 6):
+            lane_key = f"L{lanes}"
+            lane = entry[lane_key]
+            combined_source = engine_source(
+                folder, f"scenario={scenario}, valid=true, lanes in (1,{lanes})",
+                lambda record, scenario=scenario, lanes=lanes: record.get("scenario") == scenario
+                and record.get("lanes") in (1, lanes),
+            )
+            lane_source = engine_source(
+                folder, f"scenario={scenario}, valid=true, lanes={lanes}",
+                lambda record, scenario=scenario, lanes=lanes: record.get("scenario") == scenario
+                and record.get("lanes") == lanes,
+            )
+            add(f"OP-E5-{share_value}-L{lanes}-predicted-rate", "predicted_accepted_per_second",
+                lane["predicted_rate"], "rate(L=1) divided by busiest payment share", [combined_source],
+                lane["runs"])
+            add(f"OP-E5-{share_value}-L{lanes}-measured-predicted-ratio", "measured_over_predicted",
+                lane["measured_over_predicted"], "paired ratio; 95% CI bounds in min/max",
+                [combined_source], lane["runs"], *lane["measured_over_predicted_95"])
+            add(f"OP-E5-{share_value}-L{lanes}-busiest-busy", "busiest_lane_busy_fraction",
+                lane["busiest_lane_busy_fraction"], "median busiest-lane busy fraction",
+                [lane_source], lane["runs"])
+            add(f"OP-E5-{share_value}-L{lanes}-other-busy", "other_lanes_busy_fraction",
+                lane["other_lanes_busy_fraction"], "median busy fraction of other lanes",
+                [lane_source], lane["runs"])
+        gain = 100 * (entry["median_rate"][6] / entry["median_rate"][4] - 1)
+        if share_value == 50:
+            add("OP-E5-50-L4-to-L6-gain", "rate_gain_percent", gain,
+                "finite-trace median rate gain from L4 to L6",
+                [engine_source(
+                    folder, f"scenario={scenario}, valid=true, lanes in (4,6)",
+                    lambda record, scenario=scenario: record.get("scenario") == scenario
+                    and record.get("lanes") in (4, 6),
+                )], 5)
+
+    prior = summary["E6"]["prior"]["PR #18 m1-uniform-100k w4"]
+    prior_source = source(
+        "e6-prior/pr18-m4-spin-pool",
+        "scenario=m1-uniform-100k, strategy=bajillion-partial, workers=4, valid=true",
+        lambda record: record.get("scenario") == "m1-uniform-100k"
+        and record.get("strategy") == "bajillion-partial" and record.get("workers") == 4
+        and record.get("valid"),
+    )
+    add("OP-E6-PR18-uniform-w4-throughput", "completion_payments_per_second",
+        prior["median_completion_per_second"], "finite-trace completion rate", [prior_source], prior["runs"])
+    for lanes, engine_key in ((2, "e10-validators L2 V2 concurrent_2"),
+                              (4, "e10-validators L4 V2 concurrent_2")):
+        entry = summary["E6"]["engine"][engine_key]
+        engine = engine_source(
+            "e10-validators",
+            f"scenario={entry['scenario']}, valid=true, lanes={lanes}, validators=2, validator_mode=concurrent_2",
+            lambda record, lanes=lanes: record.get("lanes") == lanes and record.get("validators") == 2
+            and record.get("validator_mode") == "concurrent_2",
+        )
+        add(f"OP-E6-engine-L{lanes}-V2-throughput", "settled_throughput_per_second",
+            entry["median_settled_per_second"], "through-final-close rate", [engine], entry["runs"])
+        ratio = summary["E6"]["settled_ratio"][engine_key]["over PR #18 uniform w4"]
+        add(f"OP-E6-engine-L{lanes}-V2-over-PR18", "unpaired_rate_ratio",
+            ratio, "unpaired ratio across different traces and harnesses", [engine, prior_source], entry["runs"])
+
+    e8 = summary["E8"]
+    e8_source = engine_source(
+        "e2-scaling-uniform",
+        "scenario=e-uniform-400k-deferred, valid=true, lanes=4, driver=closed",
+        lambda record: record.get("scenario") == "e-uniform-400k-deferred" and record.get("lanes") == 4,
+    )
+    add("OP-E8-L4-rate-per-lane", "accepted_per_second_per_lane",
+        e8["median_rate_per_lane_L4"], "L4 median approval rate divided by four lanes",
+        [e8_source], summary["E2"]["uniform"]["runs"][4])
+    target_rate = e8["lane_cores_for_1m_per_second"] * e8["median_rate_per_lane_L4"]
+    add("OP-E8-one-million-target", "projected_target_per_second", target_rate,
+        "projection target, not a measurement", [e8_source], summary["E2"]["uniform"]["runs"][4])
+    add("OP-E8-lane-cores", "projected_lane_cores", e8["lane_cores_for_1m_per_second"],
+        "projected lane cores for one million approvals/s", [e8_source], summary["E2"]["uniform"]["runs"][4])
+    add("OP-E8-total-cores", "projected_total_cores", e8["total_cores_for_1m_per_second_from_cpu_seconds"],
+        "projected total process cores for one million approvals/s", [e8_source],
+        summary["E2"]["uniform"]["runs"][4])
+    add("OP-E8-cpu-seconds-per-accepted", "cpu_seconds_per_accepted",
+        e8["median_cpu_seconds_per_accepted_L4"], "median process CPU seconds per accepted payment",
+        [e8_source], summary["E2"]["uniform"]["runs"][4])
+
+    for lane_name, entry in summary["E9"].items():
+        lanes = int(lane_name[1:])
+        profile_folder = f"e9-profile-L{lanes}/run"
+        profile_source = engine_source(
+            profile_folder, f"valid=true, lanes={lanes}",
+            lambda record, lanes=lanes: record.get("lanes") == lanes,
+        )
+        profile_source["raw_file"].append((root / f"e9-profile-L{lanes}" / "perf-symbols.txt").as_posix())
+        for field in ("signature_percent", "shared_percent", "other_percent"):
+            add(f"OP-E9-{lane_name}-{field}", field, entry[field],
+                "share of self-time samples from perf profile",
+                [profile_source], 1)
+        if lane_name == "L1":
+            l1_rate = summary["E2"]["uniform"]["median_rate"][1]
+            add("OP-E9-L1-inverse-approval-rate", "approval_time_per_payment_us",
+                1_000_000 / l1_rate,
+                "inverse of median L1 approval rate; profile shows signature work dominates",
+                [e2_sources[("uniform", 1)], profile_source],
+                summary["E2"]["uniform"]["runs"][1])
+        if lane_name == "L4":
+            add("OP-E9-L4-largest-shared-symbol", "largest_shared_symbol_percent",
+                entry["largest_shared_symbol"][0], f"largest shared symbol: {entry['largest_shared_symbol'][1]}",
+                [profile_source], 1)
+
+    for config, entry in summary["E10"].items():
+        lanes, validators = (int(value) for value in config.replace("L", "").replace("V", "").split("-"))
+        evidence = engine_source(
+            "e10-validators",
+            f"scenario=e-uniform-400k-deferred, valid=true, lanes={lanes}, validators={validators}",
+            lambda record, lanes=lanes, validators=validators: record.get("lanes") == lanes
+            and record.get("validators") == validators,
+        )
+        for suffix, metric, value, measurement in (
+            ("approval", "accepted_per_second", entry["median_accepted_per_second"], "approval rate"),
+            ("settled", "settled_throughput_per_second", entry["median_settled_throughput"],
+             "through-final-close rate"),
+            ("capacity", "predicted_validator_capacity_per_second", entry["predicted_cap"],
+             "modeled validator capacity V × 32,000/s"),
+            ("backlog", "max_validator_backlog", entry["median_max_validator_backlog"],
+             "median maximum validator backlog"),
+        ):
+            add(f"OP-E10-{config}-{suffix}", metric, value, measurement, [evidence], entry["runs"])
+        if config == "L4-V2":
+            add("OP-E10-L4-V2-throughput-per-validator", "settled_rows_per_second_per_validator",
+                entry["median_settled_throughput"] / validators,
+                "median settled throughput divided by two validators",
+                [evidence], entry["runs"])
+
+    l3 = summary["E10"]["L3-V3"]["median_settled_throughput"]
+    old_validator = summary["E1"]["e-uniform-400k"]["with_validator_median"]
+    e10_source = engine_source(
+        "e10-validators", "valid=true, lanes=3, validators=3",
+        lambda record: record.get("lanes") == 3 and record.get("validators") == 3,
+    )
+    baseline_source = source(
+        "e1-baseline",
+        "scenario=e-uniform-400k, strategy=bajillion-partial, valid=true",
+        lambda record: record.get("scenario") == "e-uniform-400k"
+        and record.get("strategy") == "bajillion-partial" and record.get("valid"),
+    )
+    add("OP-E10-L3-V3-over-E1-with-validator", "throughput_ratio",
+        l3 / old_validator, "end-to-end rate relative to E1 with validator",
+        [e10_source, baseline_source], summary["E10"]["L3-V3"]["runs"])
+
+    with (output / "claims.csv").open("w", newline="") as claims_file:
+        writer = csv.writer(claims_file, lineterminator="\n")
+        writer.writerow(fields)
+        writer.writerows(claims)
+
+
 def json_safe(value):
     """Replace a censored (infinite) median with the string "censored"; strict JSON has no Infinity."""
     if isinstance(value, float) and value == float("inf"):
@@ -569,6 +1000,7 @@ def main():
     e8(root, summary, scaling)
     e9(root, output, summary)
     e10(root, output, summary)
+    write_claims(root, output, summary)
     text = json.dumps(json_safe(summary), indent=2, sort_keys=True, default=str, allow_nan=False)
     (output / "summary.json").write_text(text + "\n")
     print(text)

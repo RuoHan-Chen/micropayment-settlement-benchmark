@@ -36,14 +36,14 @@ operator design specifies amendments for new operator experiments only.
 - Never use mainnet funds, commit secrets, or add credentials to source files.
 - Keep benchmark process-tree RSS below 12 GiB and benchmark temporary data below 20 GiB.
 - Stop on more than 2 GiB of swap growth, unsafe disk pressure, loss of responsiveness, correctness divergence, or an unbounded workload.
-- Worker cap: at most 4 workers on the Apple M4. Commonware's legacy benchmark (PR #4664) hard-codes 16 workers and may run only on the Linux cloud-agent VM, through `scripts/run_commonware_legacy.sh`, labeled as Linux evidence.
+- The study runs only on the Linux cloud-agent VM; the Apple M4 is not used (owner decision, 2026-12-01). Commonware's legacy benchmark (PR #4664) hard-codes 16 workers and may run only on that VM through `scripts/run_commonware_legacy.sh`, labeled as Linux evidence.
 - Do not disable macOS thermal or power-management protections.
 - Cleanup commands may target only explicit paths created by this project.
 
 ## Benchmark Integrity
 
-- The study's measurements come from the Linux cloud-agent VM (owner decision, 2026-11-29); an Apple M4 rerun is optional and not required for any claim.
-- State the machine (shared VM, 8 logical CPUs) and its limits beside every reported number. Keep any M4 results in `results/m4`, never mixed with the VM's.
+- The study runs only on the Linux cloud-agent VM; the Apple M4 is not used (owner decision, 2026-12-01).
+- State the machine (shared VM, 8 logical CPUs) and its limits beside every reported number. Keep study results under `results/linux-smoke`.
 - Use identical seeds for paired strategy comparisons.
 - Do not call finite-trace completion throughput sustainable TPS.
 - Label normalized-mechanism and native-guarantee results separately.
@@ -79,7 +79,7 @@ cargo run --release -p payments-bench --bin finite -- bench/smoke.toml /tmp/paym
 cargo run --release -p payments-bench --bin engine -- bench/engine-smoke.toml /home/ubuntu/pr6-engine-smoke
 ```
 
-Finite-trace results and plots (`<machine>` is `linux-smoke`, the Linux VM's result directory, or `m4`; the plot script needs matplotlib):
+Finite-trace results and plots (`<machine>` is `linux-smoke`, the Linux VM's result directory; the plot script needs matplotlib):
 
 ```sh
 cargo run --release -p payments-bench --bin finite -- bench/m1-core.toml results/<machine>/m1-core
@@ -110,4 +110,4 @@ Commonware evidence command verified in Stage 00 (full, non-sparse checkout of C
 cargo test -p commonware-clearing --locked -j 4
 ```
 
-Do not run the legacy PR #4664 execution modes or its direct `cargo bench` path on the Apple M4: they use 16 hard-coded worker threads. On the Linux cloud-agent VM only, use `scripts/run_commonware_legacy.sh`. The legacy harness must never be described as a benchmark for the current crate.
+The legacy PR #4664 execution modes and its direct `cargo bench` path use 16 hard-coded worker threads. Run them only on the Linux cloud-agent VM through `scripts/run_commonware_legacy.sh`. The legacy harness must never be described as a benchmark for the current crate.

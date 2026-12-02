@@ -34,10 +34,9 @@ Everything is on the shared Linux VM with 8 logical CPUs. These are **separate r
 | Engine, 4 lanes, validation deferred | 54,960 | 68,500 | 56.4 |
 
 **Result**
-- **Throughput on uniform: confirmed, with caveats.**
-  - **2 lanes + 2 validators,** the same 4 compute workers plus settlement and driver threads: 1.06× PR #18 and 1.16× PR #16 through the final close.
-  - **4 lanes + 2 validators:** 1.70× and 1.87×, but it uses more CPUs.
-- **Repeated pairs: not shown.**
+- **2 lanes + 2 validators:** 36,500/s through the final close is comparable to PR #18's 34,501/s (1.06×, unpaired).
+- **4 lanes + 2 validators:** 58,562/s is faster in unpaired runs with different traces and harnesses (1.70× PR #18).
+- **Repeated pairs and p99 are not compared.**
   - E10 has no repeated-pairs run with concurrent validators.
   - With deferred validation, the engine (54,960/s) is below PR #18 (61,920/s), though its approval rate alone (68,500/s) is above it.
 - **Lower p99: not tested.**

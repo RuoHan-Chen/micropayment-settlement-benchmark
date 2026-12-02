@@ -5,44 +5,40 @@
 Handoff snapshot, 2026-12-01. Every number below is a shared Linux cloud-agent VM measurement (Intel Xeon, 8 logical CPUs, 31 GiB RAM).
 
 - Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed.
-- Merged to `main`: operator PRs 1–6 (#22–#27), the paper reference (#28), PR 7 experiments (#29) and PR 8 report (#30). The 12-PR core benchmark stack (#3, #4, #7, #8, #10–#15, #19, #20) was merged on 2026-12-01. Side experiments #16–#18 and unrelated PRs #6/#9 remain unmerged (E6 copies #16/#18's records; do not merge them).
-- Benchmark machine: the Linux VM, by owner decision on 2026-11-29. An Apple M4 rerun is optional.
+- Merged to `main`: operator PRs 1–6 (#22–#27), the paper reference (#28), PR 7 experiments (#29), PR 8 report (#30), and PRs #31–#34 on 2026-12-01. The 12-PR core benchmark stack (#3, #4, #7, #8, #10–#15, #19, #20) was merged on 2026-12-01. Side experiments #16–#18 and unrelated PRs #6/#9 remain unmerged (E6 copies #16/#18's records; do not merge them).
+- Benchmark machine: Linux cloud-agent VM only; the Apple M4 is not used (owner decision, 2026-12-01).
 
-### Open PRs awaiting owner review (none merged; never merge without the owner's say-so)
+### PRs #31–#34 merged on 2026-12-01
 
-| PR | Branch | Base | Content |
+| PR | Branch | Content | Status |
 |---|---|---|---|
-| #31 | `devin/operator-report-corrections` | `main` | Docs-only report corrections after the owner's reviewer (approval-only labels, 4.0x end-to-end lead, E2a/E10/E4 wording, talk order) |
-| #32 | `devin/operator-pr9-hot-payer` | `main` | PR 9: `HotPayer` workload, per-lane counts/busy time, E5 |
-| #33 | `devin/operator-e4-rerun` | #32's branch | E4 rerun: per-lane credit-wait, per-epoch handoff/credit timing, seeded `shuffle_rates`, L6 adds 42,000/s; results |
-| #34 | `devin/operator-pr10-e6` | #33's branch | PR 10 part 1: E6 from recorded PR #16/#18 results (no runs) |
-
-Merge order: #32, then #33, then #34 (each retargets to `main` as its base merges). #31 is independent of the stack, but it also edits `PROGRESS.md`, so expect a small `PROGRESS.md` conflict with whichever merges second. All checks (Devin Review) passed on every open PR at the time of writing.
+| #31 | `devin/operator-report-corrections` | Docs-only report corrections after the owner's reviewer (approval-only labels, 4.0x end-to-end lead, E2a/E10/E4 wording, talk order) | Merged 2026-12-01 |
+| #32 | `devin/operator-pr9-hot-payer` | PR 9: `HotPayer` workload, per-lane counts/busy time, E5 | Merged 2026-12-01 |
+| #33 | `devin/operator-e4-rerun` | E4 rerun: per-lane credit-wait, per-epoch handoff/credit timing, seeded `shuffle_rates`, L6 adds 42,000/s; results | Merged 2026-12-01 |
+| #34 | `devin/operator-pr10-e6` | PR 10 part 1: E6 from recorded PR #16/#18 results (no runs) | Merged 2026-12-01 |
 
 ### Results so far (detail in `docs/evidence/operator/*.md`; one command regenerates everything: `python3 scripts/analyze_operator.py results/linux-smoke/operator results/linux-smoke/operator/analysis`)
 
 - E2: approval-only speedup 5.75x at 6 lanes on uniform (closed loop, validation deferred); repeated pairs is limited by `sender % L` imbalance across only 100 senders.
 - E10: end-to-end 50,142 settled/s with 3 lanes + 3 validators, 4.0x the old operator's 12,547/s (six worker threads).
-- E5 (#32): the busiest lane caps throughput (hot lane 97–99% busy). The payment-count prediction is refuted (measured 0.67–0.85 of predicted), because Commonware's `admit` is O(distinct receivers this epoch) for the sender. A busy-time model fits within 3–6% (post hoc).
-- E4 rerun (#33): highest sustainable rate 21,000/s at L=4 (PR 7's 42,000/s gives 1/5 here), 52,000/s at L=6 (42,000/s 4/5; 31,000/s only 2/5). R1, R2, R3, R5 confirmed; R4 refuted. Low-rate failures are a slow lane (handoff skew 17–30 ms) with no credit waiting; the cause (VM thread stalls) is inferred, not measured.
-- E6 (#34): uniform throughput through final close confirmed (2 lanes + 2 validators 36,500/s = 1.06x PR #18; 4 lanes + 2 validators 1.70x). Repeated pairs not shown; p99 not comparable.
+- E5 (#32): the busiest lane caps throughput (hot lane 97–99% busy). The ±15% payment-count prediction is refuted; `Verified::admit` is O(k) in distinct receivers paid by the sender this epoch. The work-weighted model is post hoc; at 50% hot share, L4 to L6 adds only 3%.
+- E4 rerun (#33): at L4, 21,000/s passes 4/5, 35,000/s 2/5, 42,000/s 1/5 and rates ≥49,000/s 0/5. At L6, 31,000/s passes 2/5, 42,000/s 4/5, 52,000/s 5/5, 63,000/s 2/5 and rates 73,000–94,000/s 0/5. On the shared VM, 10 ms p99 pass/fail does not reproduce between runs; no single highest sustainable rate is reported, and L6 fails its lowest tested rate. W accounts for 22/33 high-rate failures; S accounts for 5/7 low-rate failures with 17–30 ms skew. The VM-stall explanation is inferred, not measured.
+- E6 (#34): 2 lanes + 2 validators at 36,500/s is comparable to PR #18's 34,501/s (1.06×, unpaired); 4 lanes + 2 validators at 58,562/s is faster in unpaired runs with different traces and harnesses (1.70×). Repeated pairs and p99 are not compared.
 
 ### Remaining work, in order
 
 1. **E7 (rest of PR 10), deferred by the owner until the usage quota resets.** Design: one signed request covering k = 1, 4, 16, 64 logical payments; prediction "CPU per payment falls at least 4x at k = 16", measured against the most value unproven at once. Commit the predictions before any run.
    - `payments-client::Client::prepare` builds one `Map::new([(receiver, amount)])` per request, `payments-bench` engine prepares one request per payment, and `Authorizer::authorize` admits one payment per request. All three need a k-payment path.
    - Commonware can sign one state with an aggregated `k * amount` entry to one receiver, but that loses per-payment identity, duplicate detection and per-payment funds checks (`docs/evidence/operator/pr1-api-probe.md`). E7 must state this caveat.
-2. **Operator report update** (after #31 merges): replace the E4 section with the rerun's results, and add E5, E6 and (later) E7 to `docs/operator-report.md`.
-3. **Claims index:** `report/linux-smoke/claims.csv` has no rows for any operator experiment (E1–E10). Add them all in one pass, citing raw records and config snapshots.
-4. **Follow-up hardening from PR #27's late review (escalated on #27):**
-   - queue samples in `run_open` undercount arrivals due during an enqueue batch;
-   - `slope_with_upper_bound` uses a normal quantile, so it is too tight for few samples;
-   - `scripts/build_report.py` drops censored p99 runs from medians and guesses config paths;
-   - setup does not poll the memory watchdog between trace preparation and signing;
-   - no 4-lane cap on an Apple M4.
-   After fixing the first two, recheck the E3/E4/E4r pass verdicts.
-5. **PR 11 (optional, about 2 h):** robustness tests (malformed input, lane panic, shutdown, randomized lane-count parity).
-6. **Not in the plan, owner to decide:** sharding settlement (E4/E10 show the single settlement thread is the next limit); an E5 chart series for the post-hoc model; per-run VM steal time to test the E4 slow-lane hypothesis.
+2. **Follow-up hardening from PR #27's late review (escalated on #27):**
+   - The open-loop queue-sampling fix is complete: queue samples now count arrivals due by the sample time.
+   - Recheck: no E3/E4/E4r run failed only on queue criteria; every failure was decided by p99 or correctness. Among p99-passing runs, final queue depth used at most 1.6% of its limit and the queue-slope upper bound at most 62% (E4 L6; at most 31% elsewhere). The fix cannot change recorded verdicts; no reruns are needed.
+   - The normal-quantile item is removed: `slope_with_upper_bound` already uses `t_critical_95`, a t approximation (at df≈48, 2.009 versus exact 2.011).
+   - Open: `scripts/build_report.py` drops censored p99 runs from medians and guesses config paths.
+   - Open: setup does not poll the memory watchdog between trace preparation and signing.
+   - Open risk: the OLS standard error ignores autocorrelation between consecutive queue samples.
+3. **PR 11 (optional, about 2 h):** robustness tests (malformed input, lane panic, shutdown, randomized lane-count parity).
+4. **Not in the plan, owner to decide:** sharding settlement (E4/E10 show the single settlement thread is the next limit); an E5 chart series for the post-hoc model; per-run VM steal time to test the E4 slow-lane hypothesis.
 
 ### Practical notes for the next session
 
@@ -54,7 +50,36 @@ Merge order: #32, then #33, then #34 (each retargets to `main` as its base merge
 
 ## Active Increment
 
-E7 (operator PR 10, part 2) is next, but it is on hold until the owner authorizes it; see "Remaining work" above.
+Owner review of the open-loop queue-sampling fix and Phase 4 report/evidence. After review, the owner decides whether E7 or settlement sharding is next.
+
+## Current Follow-up: queue sampling and Phase 4 report
+
+The open-loop queue-sampling fix is committed as `d4545f0eb0a2fe122b614f652d7c77fe6746735d`. The operator-report update is stacked on this change and contains the report, evidence, policy and claims-index updates.
+
+Verification recorded for the open-loop queue-sampling fix:
+
+```sh
+cargo fmt --all --check  # passed
+cargo clippy --workspace --all-targets -- -D warnings  # passed
+cargo test -p payments-bench  # 32 passed, 0 failed
+cargo run --release -p payments-bench --bin engine -- bench/engine-smoke.toml /tmp/engine-smoke-qdue  # 4/4 records valid
+```
+
+The smoke wrote three closed-loop records (L=2/V=1, L=2/V=0, L=1/V=0), each with 9,897 accepted payments, and one open-loop record (L=1/V=0) with 792 accepted. The operator-report update used only the existing records and the analysis script; no benchmark experiment was run.
+
+Analysis and evidence checks:
+
+```sh
+python3 scripts/analyze_operator.py results/linux-smoke/operator results/linux-smoke/operator/analysis  # passed; wrote 144 claims rows
+git diff --exit-code -- results/linux-smoke/operator/analysis/summary.json  # passed; byte-identical
+git diff --exit-code -- results/linux-smoke/operator/analysis/e10-validators.png results/linux-smoke/operator/analysis/e2-scaling.png results/linux-smoke/operator/analysis/e3-p99.png results/linux-smoke/operator/analysis/e4-p99.png results/linux-smoke/operator/analysis/e4r-shuffled.png results/linux-smoke/operator/analysis/e5-hot-payer.png results/linux-smoke/operator/analysis/e9-profile.png  # passed; all 7 figures regenerated byte-identically
+```
+
+The report's 6 figure links and claims link resolve; every claims row uses the existing header and its scenario/config/raw-record paths resolve. The first claims-index generation attempt found a stale variable reference, which was fixed before the successful regeneration. `git diff --check` passed.
+
+Risks: the queue-slope OLS standard error does not account for autocorrelation between adjacent samples; the report also records that no E3/E4/E4r verdict depended only on the queue criteria. No reruns are needed.
+
+Recommended next increment: owner review, then an owner decision between E7 and settlement sharding.
 
 ## Previous Increment (operator Phase 4, E4 rerun instrumentation)
 
@@ -412,9 +437,9 @@ identity.
 
 Status: Complete, merged as PR #20 on 2026-12-01.
 
-The owner dropped the requirement that headline measurements come from the Apple M4: "no need to run on m4, linux or whatever env you ran is good enough". Changed: the design (dated note plus the four superseded statements), `AGENTS.md`, `README.md`, the PR template, the reports' status lines and two figure titles. Not changed: any measurement, FR6, FR14, the comparison-layer labels, the 4-worker cap on the M4, the safety budget. The directory name `results/linux-smoke` is kept to avoid rewriting every claim-map path.
+The owner dropped the requirement that headline measurements come from the Apple M4: "no need to run on m4, linux or whatever env you ran is good enough". Changed: the design (dated note plus the four superseded statements), `AGENTS.md`, `README.md`, the PR template, the reports' status lines and two figure titles. Not changed: any measurement, FR6, FR14, the comparison-layer labels or the safety budget. The directory name `results/linux-smoke` is kept to avoid rewriting every claim-map path. The owner decision of 2026-12-01 supersedes the earlier optional-rerun language: the study runs only on the Linux cloud-agent VM.
 
-What the change does not fix: no sustainable rate passes FR6; saturation runs show stalls from the shared VM; comparisons use five repetitions, not the ten FR14 targets; `bajillion-partial` and `gateway-model` are not like for like with the baselines. Older entries below that call results "smoke evidence" or recommend M4 reruns predate this decision.
+What the change does not fix: no sustainable rate passes FR6; saturation runs show stalls from the shared VM; comparisons use five repetitions, not the ten FR14 targets; `bajillion-partial` and `gateway-model` are not like for like with the baselines. Earlier M4-rerun recommendations below are historical and no longer apply.
 
 Commands: `python3 scripts/plot_class.py results/linux-smoke report/linux-smoke/class`; the verification gate.
 
@@ -440,7 +465,7 @@ Results:
 - **Saturation, close size 100 (`m6-saturation-protocols-close100`): 59 points, all correct, clean commit, peak RSS 1.17 GiB. No design-compliant sustainable rate: 0 of 40 confirmed runs pass FR6.** Under the harness's relaxed queue rule (a labelled deviation), `bajillion-partial` passed 5, 4, 4, 4 of 5 at 2,379, 3,806, 6,728 and 10,765 payments/s and `gateway-model` passed 5, 4, 5, 4 of 5. Median p99 was 2.7 to 3.7 ms. The failures are single runs with p99 of 34 to 1,625 ms at unrelated rates, which points to stalls on this shared VM, not to a capacity limit. The screening knees (4,758/s and 13,456/s) are therefore also unreliable. Table: `report/linux-smoke/saturation-protocols-summary.md`; claim rows `P-*`.
 
 Bajillion optimization candidates (assessment only; nothing implemented here):
-- **Parallel close verification:** in progress in a separate PR by another session. Viable in principle, since the validator's per-row signature checks are independent; must stay within the 4-worker M4 cap.
+- **Parallel close verification:** in progress in a separate PR by another session. Viable in principle, since the validator's per-row signature checks are independent; the current study policy is Linux cloud-agent VM only.
 - **Close off the admission path:** the close-size-1,000 result suggests the close blocks arrivals. Not measured; needs a profile first.
 - **Grouped signature verification:** already rejected by the design's gate (p99 regression; batch verification accepts signatures the strict check rejects).
 - **Smaller closes:** a configuration choice, not an optimization; it trades p99 for settlement bytes (see the close-size sweep).
@@ -457,7 +482,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 python3 scripts/build_report.py results/linux-smoke report/linux-smoke
 ```
 
-Recommended next increment: rerun everything on the M4; decide whether to revise FR6's queue rule, since a flat queue fails it as written.
+Recommended next increment: owner review of the FR6 queue rule and its evidence under the Linux-only study policy.
 
 ## Previous Increment (review corrections)
 
@@ -497,7 +522,7 @@ Risks and open items:
 - The saturation raw records keep the harness's `sustainable` flag, which uses the relaxed rule. Read `pass_queue_slope_strict` for FR6.
 - The rerun profile includes trace signing during setup.
 
-Recommended next increment: owner decision on the FR6 queue rule, then M4 reruns.
+Recommended next increment: owner review of the FR6 queue rule under the Linux-only study policy.
 
 ## Previous Increment (Stage 08)
 
@@ -520,7 +545,7 @@ Scope stated before editing: add a local model of Circle Gateway's published mec
 - Commonware legacy harness at `dd6d60c`, 16 workers on 8 CPUs, profiles `N=1024 A=1024 B=512 K=1` and `N=100000 A=100000 B=512 K=1`: all 14 timed groups and both `sizes` runs exited 0. `receive-apply` median 25.6 ms and 1.49 s; `prepare` 1.95 ms and 214 ms. Peak RSS 1.1 GiB.
 - TigerBeetle 0.17.9, 10,000 accounts, 3 runs each: 788,845 transfers/s at 100K transfers (p99 10 ms) and 423,015 at 1M (184,105 to 505,657; p99 98 ms). RSS 3.0 GiB, data file up to 1.8 GB, deleted after each run.
 - `docs/protocol-comparison.md`, `scripts/plot_protocols.py`, `report/linux-smoke/protocols/` (summary.csv and two figures), and section 7 of `docs/class-report.md`.
-- `AGENTS.md`: the 16-worker legacy harness is allowed on the Linux VM only; the M4 cap stays 4.
+- `AGENTS.md`: the 16-worker legacy harness is allowed on the Linux VM only; the study is Linux-VM-only under the 2026-12-01 owner decision.
 
 Commands:
 
@@ -542,7 +567,7 @@ Deviations and risks:
 - The three systems use different units and timer boundaries. No cross-system ranking is supported.
 - `report/linux-smoke/claims.csv` does not cover the new numbers; `report/linux-smoke/protocols/summary.csv` does.
 
-Recommended next increment: rerun `bench/m5-protocols.toml` and `scripts/run_tigerbeetle.sh` on the M4 (not the Commonware legacy harness).
+Recommended next increment: owner review of the protocol comparison; the study runs only on the Linux cloud-agent VM.
 
 ## Earlier Increment
 
@@ -627,12 +652,12 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
 - The Stage 02 lifecycle is synchronous and single-worker. The design's `scheduled_at`, admission handles, `await_ack` timestamps and `snapshot_metrics` are measurement concerns and are left to Stage 03.
 - `individual` has no separate close step, so its artifact count and bytes are zero. Stage 03 must define its per-payment settlement record before comparing artifact bytes across strategies.
 - Dependencies are built at `opt-level = 3` in the dev profile so signature-heavy tests stay fast.
-- Stage 03 ran on a Linux cloud agent. Its timings are smoke evidence only; rerun the same commands on the M4 for headline numbers.
+- Stage 03 ran on a Linux cloud agent. Its timings were recorded as smoke evidence under the earlier policy; the 2026-12-01 owner decision keeps the study Linux-VM-only.
 - Stage 03 memory mode has no receipt construction or durable commit, so those FR5 stages are not recorded. Submit time covers signature check, admission checks and admission as one interval.
 - The first `m1-repeated-pairs-100k` run rejected 80% of payments because the 100 payers drained their 10,000-unit balances. The repeated-pair M1 scenarios now start at 10,000,000 units; the bad results were discarded before commit.
 - The swap-growth stop was added after the committed result runs. It does not touch the measured loop, and the records carry the commit they ran at (`86ce4c3` and its results-only successor).
 - The watchdog does not watch disk, because the harness writes only its result files (under 1 MB).
-- Stage 04 ran on a Linux cloud agent. Its rates are smoke evidence only; rerun on the M4 for headline numbers.
+- Stage 04 ran on a Linux cloud agent. Its rates were recorded as smoke evidence under the earlier policy; the 2026-12-01 owner decision keeps the study Linux-VM-only.
 - Queue-slope criterion: FR6 requires the 95% upper bound of the final-window slope to be at most zero. A queue that is flat at zero has a bound just above zero, so the strict test passed only 2 of 60 confirmed points. The harness passes a point when the bound is at most `queue_slope_tolerance` times the offered rate (0.1%, about 26 payments/s of growth at the top rate) and records the strict result as `pass_queue_slope_strict`. The design should adopt a tolerance or a different stationarity test.
 - Screening retries a failing rate once and fails it only if both attempts fail. Without this, one host stall inside a 10-second window failed rates as low as 20% of capacity and put the knees at 5K to 24K/s. Both attempts are recorded.
 - Confirmed rates are 50% to 90% of the knee rather than a bracket around it. Sustainable throughput is therefore resolved to the nearest confirmed rate below the knee, not to the knee.
@@ -655,7 +680,7 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
   - The design's M2 items (hot-recipient workload, 4 workers) and M3 batch-size sweep were not run and are absent from the report.
 
 - Stage 07:
-  - Started before an M4 report exists, at the user's request to implement every stage; the plan says to start it once the report is viable.
+  - Started before the operator report existed, at the user's request to implement every stage; the plan says to start it once the report is viable.
   - The selected bottleneck is not one of the design's five optimization candidates, because the profile shows they target less than 5% of the run.
   - Before and after are two settings of one binary, not two commits. This keeps pairs interleaved in one process.
   - For group sizes above 1, `submit_seconds` is the run minus close and apply time, and every submit latency counts from the start of its group.
@@ -678,7 +703,7 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
 - Peak RSS is sampled for the whole process, which also holds the shared trace and manifest, so it is the same for every strategy in a scenario and does not isolate strategy memory.
 - Signature verification dominates the in-memory path, so strategy differences in completion time are within run-to-run noise. Stage 04 saturation points are likely to coincide for the same reason.
 - Submit latency is service time per payment on a closed loop. It is not latency under load; Stage 04 measures that from scheduled send times.
-- Saturation p99 on a shared VM is sensitive to host stalls: at 90% load a stall takes about nine times its length to drain. Expect cleaner results on the M4, and rerun a point before reading meaning into a single failure.
+- Saturation p99 on a shared VM is sensitive to host stalls: at 90% load a stall takes about nine times its length to drain. Treat isolated failures as host-noise-sensitive; all study results remain on the Linux cloud-agent VM under the 2026-12-01 owner decision.
 - Only the uniform arrival process is tested. Bursty arrivals would lower the sustainable rate for every strategy.
 - `bajillion-partial` omits the QMDB settle and apply steps and certificates, so its numbers understate a full validator and must not be read as Bajillion's performance.
 - `commonware-clearing` is ALPHA; the adapter is pinned to `=2026.11.0` and may not compile against later releases.
