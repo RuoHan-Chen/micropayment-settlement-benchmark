@@ -1146,7 +1146,7 @@ fn run_open(
             break;
         }
         while next_position < offered_total {
-            let offset = Duration::from_nanos((next_position as f64 / rate * 1e9) as u64);
+            let offset = scheduled_offset(next_position, rate);
             let scheduled_at = start + offset;
             if scheduled_at > now {
                 break;
@@ -1179,7 +1179,15 @@ fn run_open(
         }
         let sample_at = Instant::now().min(end);
         if start + next_sample <= sample_at {
-            record_queue_sample(&mut queue_sample_marks, sample_at, next_position);
+            record_queue_sample(
+                &mut queue_sample_marks,
+                sample_at,
+                arrivals_due(
+                    sample_at.saturating_duration_since(start),
+                    rate,
+                    offered_total,
+                ),
+            );
             while start + next_sample <= sample_at {
                 next_sample += sample_interval;
             }
@@ -1188,7 +1196,7 @@ fn run_open(
             break;
         }
         let next_arrival = if next_position < offered_total {
-            start + Duration::from_nanos((next_position as f64 / rate * 1e9) as u64)
+            start + scheduled_offset(next_position, rate)
         } else {
             end
         };
@@ -1199,7 +1207,15 @@ fn run_open(
         wait_until(next_event);
     }
     let measurement_end = limit_reason.map_or(end, |_| Instant::now());
-    record_queue_sample(&mut queue_sample_marks, measurement_end, next_position);
+    record_queue_sample(
+        &mut queue_sample_marks,
+        measurement_end,
+        arrivals_due(
+            measurement_end.saturating_duration_since(start),
+            rate,
+            offered_total,
+        ),
+    );
     message_sender
         .send(OpenMessage::Stop)
         .map_err(|_| "open-loop driver stopped before shutdown".to_string())?;
@@ -1245,6 +1261,25 @@ fn run_open(
         submit_wait_ns_total,
         limit_reason,
     })
+}
+
+fn scheduled_offset(position: usize, rate: f64) -> Duration {
+    Duration::from_nanos((position as f64 / rate * 1e9) as u64)
+}
+
+fn arrivals_due(elapsed: Duration, rate: f64, offered_total: usize) -> usize {
+    if offered_total == 0 {
+        return 0;
+    }
+    let estimate = (elapsed.as_secs_f64() * rate).floor() as usize;
+    let mut due = estimate.saturating_add(1).min(offered_total);
+    while due > 0 && scheduled_offset(due - 1, rate) > elapsed {
+        due -= 1;
+    }
+    while due < offered_total && scheduled_offset(due, rate) <= elapsed {
+        due += 1;
+    }
+    due
 }
 
 fn wait_until(deadline: Instant) {
@@ -2086,6 +2121,54 @@ final_queue_limit = 0.01
 
         let samples = queue_samples_from_outcomes(sample_marks, &outcomes, start);
         assert_eq!(samples, [(1.0, 2)]);
+    }
+
+    #[test]
+    fn arrivals_due_includes_the_arrival_at_zero() {
+        assert_eq!(arrivals_due(Duration::ZERO, 1_000.0, 10), 1);
+    }
+
+    #[test]
+    fn arrivals_due_matches_exact_arrival_boundaries() {
+        for rate in [1_000.0, 21_000.0, 52_000.0, 94_000.0] {
+            for position in [1, 2, 10, 999] {
+                let offset = scheduled_offset(position, rate);
+                assert_eq!(
+                    arrivals_due(offset, rate, 1_000),
+                    position + 1,
+                    "rate={rate}, position={position}"
+                );
+                assert_eq!(
+                    arrivals_due(offset - Duration::from_nanos(1), rate, 1_000),
+                    position,
+                    "rate={rate}, position={position}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn arrivals_due_is_capped_at_offered_total() {
+        assert_eq!(arrivals_due(Duration::from_secs(1), 21_000.0, 17), 17);
+        assert_eq!(arrivals_due(Duration::from_secs(1), 21_000.0, 0), 0);
+    }
+
+    #[test]
+    fn arrivals_due_matches_brute_force_counts() {
+        const OFFERED_TOTAL: usize = 100_000;
+        for rate in [1_000.0, 21_000.0, 52_000.0, 94_000.0] {
+            for milliseconds in 0..=250 {
+                let elapsed = Duration::from_millis(milliseconds);
+                let brute_force = (0..OFFERED_TOTAL)
+                    .take_while(|position| scheduled_offset(*position, rate) <= elapsed)
+                    .count();
+                assert_eq!(
+                    arrivals_due(elapsed, rate, OFFERED_TOTAL),
+                    brute_force,
+                    "rate={rate}, elapsed={elapsed:?}"
+                );
+            }
+        }
     }
 
     #[test]
