@@ -33,6 +33,10 @@ fn every_strategy_reproduces_the_reference_at_all_sizes_and_workloads() {
                 recipients: 3,
                 hot_share_ppm: 800_000,
             },
+            Workload::HotPayer {
+                payers: 3,
+                hot_share_ppm: 800_000,
+            },
         ] {
             let scenario = scenario(17, 128, payments, workload);
             let reference = run(&scenario);

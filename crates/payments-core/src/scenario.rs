@@ -29,6 +29,12 @@ pub enum Workload {
         recipients: u32,
         hot_share_ppm: u32,
     },
+    /// Uniform payees. A payment comes from one of the first `payers` accounts with
+    /// probability `hot_share_ppm`, and from a uniform payer otherwise.
+    HotPayer {
+        payers: u32,
+        hot_share_ppm: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +168,22 @@ impl Scenario {
             if *recipients == 0 || *recipients >= self.accounts {
                 return Err(ScenarioError(
                     "hot_recipient needs between 1 and accounts - 1 recipients".to_string(),
+                ));
+            }
+            if *hot_share_ppm > MAX_REJECTION_PPM {
+                return Err(ScenarioError(
+                    "hot_share_ppm must be at most 1000000".to_string(),
+                ));
+            }
+        }
+        if let Workload::HotPayer {
+            payers,
+            hot_share_ppm,
+        } = &self.workload
+        {
+            if *payers == 0 || *payers >= self.accounts {
+                return Err(ScenarioError(
+                    "hot_payer needs between 1 and accounts - 1 payers".to_string(),
                 ));
             }
             if *hot_share_ppm > MAX_REJECTION_PPM {

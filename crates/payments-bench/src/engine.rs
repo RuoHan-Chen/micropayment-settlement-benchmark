@@ -478,6 +478,9 @@ pub struct EngineRecord {
     pub accepted: u64,
     pub rejected: u64,
     pub accepted_in_window: Option<u64>,
+    pub lane_payments: Vec<u64>,
+    pub lane_busy_seconds: Vec<f64>,
+    pub lane_busy_fraction: Vec<f64>,
     pub wall_seconds: f64,
     pub accepted_per_second: f64,
     pub throughput_kind: &'static str,
@@ -1410,6 +1413,22 @@ fn build_record(context: RecordContext<'_>, output: DriverOutput) -> EngineRecor
         .collect::<Vec<_>>();
     latencies.sort_unstable();
     let latency_max_ms = latencies.last().map(|nanos| *nanos as f64 / 1e6);
+    let lane_busy_seconds: Vec<_> = output
+        .report
+        .lane_busy_ns
+        .iter()
+        .map(|busy_ns| *busy_ns as f64 / 1e9)
+        .collect();
+    let lane_busy_fraction = lane_busy_seconds
+        .iter()
+        .map(|busy_seconds| {
+            if output.wall_seconds > 0.0 {
+                busy_seconds / output.wall_seconds
+            } else {
+                0.0
+            }
+        })
+        .collect();
     let mut record = EngineRecord {
         bench: config.name.clone(),
         scenario: input.name.clone(),
@@ -1427,6 +1446,9 @@ fn build_record(context: RecordContext<'_>, output: DriverOutput) -> EngineRecor
         accepted,
         rejected,
         accepted_in_window: None,
+        lane_payments: output.report.lane_payments,
+        lane_busy_seconds,
+        lane_busy_fraction,
         wall_seconds: output.wall_seconds,
         accepted_per_second: if output.wall_seconds > 0.0 {
             accepted as f64 / output.wall_seconds
@@ -2025,7 +2047,7 @@ final_queue_limit = 0.01
     }
 
     #[test]
-    fn pr7_engine_configs_and_scenarios_validate() {
+    fn pr9_engine_configs_and_scenarios_validate() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         for relative in [
             "bench/e2-scaling-repeated-pairs.toml",
@@ -2036,6 +2058,9 @@ final_queue_limit = 0.01
             "bench/e9-profile-L1.toml",
             "bench/e9-profile-L4.toml",
             "bench/e10-validators.toml",
+            "bench/e5-hot-payer-10.toml",
+            "bench/e5-hot-payer-25.toml",
+            "bench/e5-hot-payer-50.toml",
         ] {
             let path = root.join(relative);
             let config = EngineBenchConfig::load(&path)

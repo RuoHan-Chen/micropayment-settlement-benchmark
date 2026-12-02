@@ -1,0 +1,13 @@
+# Operator PR 9 (E5): one hot payer (account 0) sends 10% of payments; other payers and all payees uniform.
+seed = 1
+accounts = 10000
+# Large enough that the hot payer never drains its balance over the trace.
+initial_balance = 100000000
+payments = 400000
+spend_rule = "deferred_two_epochs"
+epoch_length = 1000
+
+[workload]
+kind = "hot_payer"
+payers = 1
+hot_share_ppm = 100000

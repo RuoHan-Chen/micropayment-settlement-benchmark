@@ -1,0 +1,19 @@
+# Operator PR 9, E5: hot payer at 50% share, closed loop, operator mode.
+name = "e5-hot-payer-50"
+scenario = "../scenarios/e5-hot-payer-50-400k-deferred.toml"
+driver = "closed"
+runs = [
+  { lanes = 1, validator = "deferred" },
+  { lanes = 4, validator = "deferred" },
+  { lanes = 6, validator = "deferred" },
+]
+repetitions = 5
+warmup = 1
+seed_check = true
+queue_capacity = 256
+
+[limits]
+max_rss_gib = 12.0
+# Raised from 60 s: the hot sender's per-request admit cost grows with its distinct receivers per epoch (O(k) combine + Merkle root), so the L=1 warm-up exceeded 60 s (measured L=1 runs take 56-59 s).
+max_run_seconds = 120.0
+rss_sample_interval_ms = 100

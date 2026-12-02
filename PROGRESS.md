@@ -2,7 +2,7 @@
 
 ## Current State
 
-- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed; PRs 1–6 (#22–#27) and the paper reference (#28) were merged to `main` on 2026-12-01; PR 7 (experiments) is open, PR 8 pre-authorized.
+- Benchmark design: approved, reviewed through three adversarial rounds, final review score 9/10. Operator plan: approved and engineering-reviewed; PRs 1–6 (#22–#27), the paper reference (#28), PR 7 (#29), and PR 8 (#30) are merged to `main`.
 - Repository setup: complete locally.
 - Implementation: Stages 00 through 08 complete.
 - Benchmark machine: the Linux cloud-agent VM (shared, Intel Xeon, 8 logical CPUs, 31 GiB RAM), by owner decision on 2026-11-29. An Apple M4 rerun is optional.
@@ -10,19 +10,103 @@
 
 ## Active Increment
 
-**Operator Phase 3, PR 8: write-up**
+**Operator Phase 4, PR 9: hot-payer workload and E5 metrics**
 
-Status: Complete, pending owner review (stacked on PR 7, #29). Phase 3 complete; stop for the owner's Phase 3 review before Phase 4.
+Status: Implementation and local verification complete on `devin/operator-pr9-hot-payer`; implementation commit `437eebb`. The six owner-authored E5 scenario/config files were committed unchanged as `7ca6a1a`.
 
-Scope: new `docs/operator-report.md`, the class-facing summary of PR 7: findings E1–E4 and E8–E10 with figures, a predictions scorecard, trade-offs, caveats, and status-report material following the design's mapping table. Every number is copied from `results/linux-smoke/operator/analysis/summary.json` or the PR 7 results notes. Existing reports (`docs/report.md`, `docs/class-report.md`, `docs/protocol-comparison.md`, `docs/review.md`) are untouched. No code, record or figure changed.
+Scope: add `Workload::HotPayer` with matching validation and deterministic generation, test hot-payer ledger/replay invariants and share, expose per-lane submission counts and processing time in `EngineReport` and engine records, and validate the three E5 configs. Existing workloads must retain byte-identical traces. No E5 engine experiment is authorized in this increment.
+
+Assumptions: `hot_share_ppm` selects the hot-payer branch, while uniform fallback may also select a hot payer; the 100K share test uses one hot payer among 10,000 accounts so that fallback contribution is negligible. Lane busy time measures submission processing and excludes lane-queue receive and credit-delivery waits.
+
+Verification commands and results:
+
+```sh
+cargo fmt --all --check  # passed
+cargo clippy --workspace --all-targets -- -D warnings  # passed
+cargo test --workspace -- --test-threads=1  # passed: 105 tests, 0 failed on final run
+cargo run --release -p payments-core --bin smoke -- scenarios/smoke.toml  # 96 accepted, 4 rejected; invariants passed
+cargo run --release -p payments-core --bin smoke -- scenarios/m0-uniform-10k.toml  # 9,908 accepted, 92 rejected; invariants passed
+cargo run --release -p payments-core --bin replay -- scenarios/m0-uniform-10k.toml --batch-size 100  # all 3 strategies matched
+cargo run --release -p payments-core --bin replay -- scenarios/m0-repeated-pairs-10k.toml --batch-size 100  # all 3 strategies matched
+cargo run --release -p payments-bench --bin finite -- bench/smoke.toml /tmp/pr9-finite-smoke  # 3/3 records valid
+cargo run --release -p payments-bench --bin engine -- bench/engine-smoke.toml /tmp/pr9-engine-smoke  # 4/4 records valid
+cargo run --release -p payments-core --bin smoke -- scenarios/e5-hot-payer-50-400k-deferred.toml  # 396,018 accepted, 3,982 rejected; invariants passed
+python3 scripts/build_report.py results/linux-smoke /tmp/pr9-report-out  # 574 claims written
+```
+
+The release finite and engine smokes ran on the shared Linux VM (8 logical
+CPUs, 31.3 GiB RAM) after commit `437eebb` with a clean worktree. The engine
+smoke per-lane submissions were: closed L=2/V=1 `[4972, 5028]`, closed
+L=2/V=0 `[4972, 5028]`, open L=1/V=0 `[800]`, and closed L=1/V=0 `[10000]`.
+For the first record, `lane_busy_seconds` was `[0.265989796, 0.249854058]`,
+`lane_busy_fraction` was `[0.9628067806495054, 0.9044000365156669]`, and
+`wall_seconds` was `0.27626498`; all three fields were present in CSV.
+These are bounded correctness smokes, not performance claims. The 400K E5
+scenario was run only through the core ledger smoke, not the engine.
+
+The first workspace run exposed the zero-payment replay property failure; the
+same minimized case was reproduced on `origin/main` at `09c3506`, so it
+predates PR 9. The generated Proptest regression file was removed rather than
+committed. A subsequent workspace run hit the timing-sensitive saturation
+test once; it passed in isolation and in the final full-workspace run (105
+tests passed). No test was changed to suppress either failure.
+
+Recommended next increment: owner review of the completed PR 9 E5 experiment
+and analysis.
+
+### PR 9 E5 run and analysis
+
+Status: Complete on `devin/operator-pr9-hot-payer`. The E5-50 cap is 120 s,
+the existing engine validation maximum; no harness bound or measurement
+window changed. The 10% and 25% runs were recorded at `5cfcb23`; E5-50 ran
+cleanly at `534a0b1`. Raw records are in commit `61aabde`.
+
+Commands (run serially on the shared Linux cloud VM, Intel Xeon, 8 logical
+CPUs, 31 GiB RAM; logs are under `/home/ubuntu/pr9-logs/`):
+
+```sh
+cargo run --release -p payments-bench --bin engine -- bench/e5-hot-payer-10.toml results/linux-smoke/operator/e5-hot-payer-10  # 15/15 valid; 1,024.21 s command wall
+cargo run --release -p payments-bench --bin engine -- bench/e5-hot-payer-25.toml results/linux-smoke/operator/e5-hot-payer-25  # 15/15 valid; 1,339.05 s command wall
+cargo run --release -p payments-bench --bin engine -- bench/e5-hot-payer-50.toml results/linux-smoke/operator/e5-hot-payer-50  # 15/15 valid; 2,270.82 s command wall
+python3 scripts/analyze_operator.py results/linux-smoke/operator results/linux-smoke/operator/analysis  # wrote summary.json and E5 figure
+```
+
+All 45 records are valid, `dirty_worktree=false`, have no limit reason, and
+match balances and decisions. Per-record `wall_seconds` min/median/max and
+maximum `peak_rss_bytes`:
+
+| Share | `wall_seconds` min / median / max | Peak RSS |
+|---|---|---:|
+| E5-10 | 6.972605619 / 9.083050065 / 25.226502633 | 1,037,316,096 bytes |
+| E5-25 | 17.068231436 / 19.201108434 / 39.534270383 | 979,464,192 bytes |
+| E5-50 | 47.504256174 / 49.660895399 / 59.315412790 | 875,245,568 bytes |
+
+The E5-50 watchdog also observed peak process-group RSS of 875,245,568 bytes
+and zero swap growth. No raw result file exceeded 20 MiB. The analysis script
+was copied unchanged from `/home/ubuntu/pr7-e4/analyze_operator_pr9.py`;
+`summary.json` reports `"E5": { "confirmed": false, ... }`.
+
+Deviation: the original 60 s E5-50 attempt stopped at
+`warmup 0 hit limit: time_limit` (log
+`/home/ubuntu/pr9-logs/e5-hot-payer-50-60s.log`). A temporary 300 s config was
+rejected before execution because the engine validation maximum is 120 s; no
+harness change was made. The owner then authorized 120 s, and the run above
+passed. Initial E5-10/25 runs had dirty metadata because their result
+directories were untracked; they were replaced by the clean runs above and
+their logs retained with the `-unclean` suffix. The local result exclusions
+were removed before staging the raw records.
+
+### Operator Phase 3, PR 8: write-up
+
+Status: Complete, merged with PR 7 (#29) as PR #30.
+
+Scope: `docs/operator-report.md`, the class-facing summary of PR 7 findings E1–E4 and E8–E10 with figures, a predictions scorecard, trade-offs, caveats, and status-report material. Every number is copied from `results/linux-smoke/operator/analysis/summary.json` or the PR 7 results notes. Existing reports (`docs/report.md`, `docs/class-report.md`, `docs/protocol-comparison.md`, `docs/review.md`) are untouched.
 
 Verification: every figure link in the report resolves to a file under `results/linux-smoke/operator/analysis/`; `git diff --check` passed.
 
-Recommended next increment: owner review of Phase 3 (PRs #29 and this one); then Phase 4, PR 9 (hot-payer workload and E5).
-
 ### Operator Phase 3, PR 7: experiments
 
-Status: Complete, pending owner review. Stop at the gate; PR 8 (write-up) is pre-authorized by the owner ("do 7&8").
+Status: Complete, merged as PR #29.
 
 Scope: predictions committed first (`docs/evidence/operator/pr7-predictions.md`, commits `112daea` and `3d840de`, before any run), then E1, E2, E3, E4, E9, E10 runs and the E8 projection, one analysis script, figures and one results note per experiment (`docs/evidence/operator/e*.md`). Harness additions: saturation `fixed_rates`, perf FIFO control around the closed-loop timed region (`scripts/profile_engine.sh`), engine-only 120 s run cap. No existing report, record or figure was rewritten.
 
@@ -58,7 +142,7 @@ Deviations: 400,000-payment traces instead of 1M, to fit the harness time limit 
 
 Risks: shared VM noise (E3 at 12,000/s, E4's non-monotonic L=4 curve); single profile per lane count; the causes of E2a's 13% gap and of E4's 35,000/s failures are unmeasured; settlement is a single thread and is the next bottleneck.
 
-Recommended next increment: Operator Phase 3, PR 8: `docs/operator-report.md` and status-report material, then stop for the owner's Phase 3 review.
+Recommended next increment at the time: Operator Phase 3, PR 8: `docs/operator-report.md` and status-report material.
 
 ## Previous Increment (operator Phase 2, PR 5)
 
@@ -522,4 +606,5 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
 
 ## Recommended Next Increment
 
-Owner review of Phase 3; then Operator Phase 4, PR 9: hot-payer workload and E5.
+Owner review of the completed PR 9 E5 results; then the next owner-authorized
+operator increment.

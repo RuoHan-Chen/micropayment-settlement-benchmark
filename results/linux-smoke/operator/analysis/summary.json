@@ -291,6 +291,104 @@
       }
     }
   },
+  "E5": {
+    "confirmed": false,
+    "shares": {
+      "10%": {
+        "L4": {
+          "busiest_lane_busy_fraction": 0.9660300877789234,
+          "busiest_lane_share": 0.32473,
+          "measured_over_predicted": 0.8449050176286022,
+          "measured_over_predicted_95": [
+            0.8268757560526888,
+            0.9018779090054581
+          ],
+          "other_lanes_busy_fraction": 0.5648873954723572,
+          "predicted_rate": 51604.73891377056,
+          "runs": 5
+        },
+        "L6": {
+          "busiest_lane_busy_fraction": 0.9675818265070637,
+          "busiest_lane_share": 0.2498625,
+          "measured_over_predicted": 0.8089025222212072,
+          "measured_over_predicted_95": [
+            0.7014311784732296,
+            0.8414399425704436
+          ],
+          "other_lanes_busy_fraction": 0.47044816231416914,
+          "predicted_rate": 67067.31449284594,
+          "runs": 5
+        },
+        "median_rate": {
+          "1": 16757.606867468716,
+          "4": 43601.10284165873,
+          "6": 54250.919851866
+        }
+      },
+      "25%": {
+        "L4": {
+          "busiest_lane_busy_fraction": 0.9784546336122589,
+          "busiest_lane_share": 0.43695,
+          "measured_over_predicted": 0.7240112593729312,
+          "measured_over_predicted_95": [
+            0.6934730678135317,
+            0.8996615743944947
+          ],
+          "other_lanes_busy_fraction": 0.2324741050333666,
+          "predicted_rate": 28484.906081983936,
+          "runs": 5
+        },
+        "L6": {
+          "busiest_lane_busy_fraction": 0.9807620893150928,
+          "busiest_lane_share": 0.374055,
+          "measured_over_predicted": 0.6710974108357151,
+          "measured_over_predicted_95": [
+            0.6676998150192334,
+            0.8339104473699036
+          ],
+          "other_lanes_busy_fraction": 0.17246798076519823,
+          "predicted_rate": 33274.464216553395,
+          "runs": 5
+        },
+        "median_rate": {
+          "1": 12446.479712522882,
+          "4": 20623.392725536858,
+          "6": 22330.406782674632
+        }
+      },
+      "50%": {
+        "L4": {
+          "busiest_lane_busy_fraction": 0.987488952121692,
+          "busiest_lane_share": 0.6237075,
+          "measured_over_predicted": 0.7112157825349351,
+          "measured_over_predicted_95": [
+            0.6708160204455563,
+            0.7242554802426882
+          ],
+          "other_lanes_busy_fraction": 0.06484247621257881,
+          "predicted_rate": 11212.410642218096,
+          "runs": 5
+        },
+        "L6": {
+          "busiest_lane_busy_fraction": 0.9879254004618656,
+          "busiest_lane_share": 0.5827025,
+          "measured_over_predicted": 0.6850789164697376,
+          "measured_over_predicted_95": [
+            0.6688126535669591,
+            0.7232509202596115
+          ],
+          "other_lanes_busy_fraction": 0.04463363216677387,
+          "predicted_rate": 12001.432310023112,
+          "runs": 5
+        },
+        "median_rate": {
+          "1": 6993.264610631242,
+          "4": 7974.443409008177,
+          "6": 8221.928243035534
+        }
+      }
+    }
+  },
   "E8": {
     "label": "projection, not a measurement",
     "lane_cores_for_1m_per_second": 56.583276548354114,
