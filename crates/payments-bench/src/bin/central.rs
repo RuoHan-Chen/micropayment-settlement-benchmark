@@ -208,7 +208,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(&out)?;
     let mut records = OpenOptions::new()
         .create(true)
-        .append(true)
+        .write(true)
+        .truncate(true)
         .open(out.join("records.jsonl"))?;
     let delays = if config.cross_shard_delay_us.is_empty() {
         vec![0]
