@@ -8,7 +8,7 @@ runs = [
   { lanes = 4, validator = "deferred" },
   { lanes = 6, validator = "deferred" },
 ]
-repetitions = 5
+repetitions = 3
 warmup = 1
 seed_check = true
 queue_capacity = 256
