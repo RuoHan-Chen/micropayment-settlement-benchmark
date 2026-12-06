@@ -29,3 +29,7 @@ path = "src/bin/saturation.rs"
 [[bin]]
 name = "engine"
 path = "src/bin/engine.rs"
+
+[[bin]]
+name = "central"
+path = "src/bin/central.rs"
