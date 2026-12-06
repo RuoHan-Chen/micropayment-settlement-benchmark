@@ -32,6 +32,12 @@ struct Config {
     cross_shard_delay_us: Vec<u64>,
     #[serde(default = "queue_capacity")]
     queue_capacity: usize,
+    #[serde(default = "max_run_seconds")]
+    max_run_seconds: f64,
+}
+
+fn max_run_seconds() -> f64 {
+    60.0
 }
 
 fn queue_capacity() -> usize {
@@ -68,7 +74,8 @@ fn run(
     shards: usize,
     delay: Duration,
     capacity: usize,
-) -> (Totals, f64) {
+    deadline: Duration,
+) -> Result<(Totals, f64), String> {
     let per_shard = scenario.accounts as usize / shards + 1;
     let books: Arc<Vec<Mutex<Vec<u64>>>> = Arc::new(
         (0..shards)
@@ -146,7 +153,12 @@ fn run(
         }));
     }
     let started = Instant::now();
+    let mut over_deadline = false;
     for (index, payment) in payments.iter().enumerate() {
+        if index % 1024 == 0 && started.elapsed() > deadline {
+            over_deadline = true;
+            break;
+        }
         senders[payment.payer as usize % shards]
             .send(index)
             .expect("worker stopped");
@@ -163,7 +175,14 @@ fn run(
         sum.rejected += totals.rejected;
         sum.cross_shard += totals.cross_shard;
     }
-    (sum, started.elapsed().as_secs_f64())
+    let elapsed = started.elapsed().as_secs_f64();
+    if over_deadline {
+        return Err(format!(
+            "run exceeded max_run_seconds ({:.0}s) at {shards} shards",
+            deadline.as_secs_f64()
+        ));
+    }
+    Ok((sum, elapsed))
 }
 
 fn transfer(
@@ -225,7 +244,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                     shards,
                     Duration::from_micros(delay_us),
                     config.queue_capacity,
-                );
+                    Duration::from_secs_f64(config.max_run_seconds),
+                )?;
                 if repetition < config.warmup {
                     continue;
                 }
