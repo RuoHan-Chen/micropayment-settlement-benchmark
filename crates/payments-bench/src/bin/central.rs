@@ -81,6 +81,7 @@ fn run(
         let (sender, receiver) = mpsc::sync_channel::<usize>(capacity);
         senders.push(sender);
         let admission = Admission::new(scenario);
+        let accounts = scenario.accounts as usize;
         let (books, payments) = (Arc::clone(&books), Arc::clone(payments));
         workers.push(thread::spawn(move || {
             let mut totals = Totals {
@@ -88,13 +89,20 @@ fn run(
                 rejected: 0,
                 cross_shard: 0,
             };
+            let mut next_seq = vec![0_u64; accounts];
             for index in receiver {
                 let payment = &payments[index];
-                if !admission.verify_many(slice::from_ref(payment))[0] {
+                let (payer, payee) = (payment.payer as usize, payment.payee as usize);
+                if payer >= accounts
+                    || payee >= accounts
+                    || payer == payee
+                    || payment.amount == 0
+                    || payment.seq != next_seq[payer]
+                    || !admission.verify_many(slice::from_ref(payment))[0]
+                {
                     totals.rejected += 1;
                     continue;
                 }
-                let (payer, payee) = (payment.payer as usize, payment.payee as usize);
                 let (from, to) = (payer % shards, payee % shards);
                 let accepted = if from == to {
                     let mut book = books[from].lock().unwrap();
@@ -128,6 +136,7 @@ fn run(
                     )
                 };
                 if accepted {
+                    next_seq[payer] += 1;
                     totals.accepted += 1;
                 } else {
                     totals.rejected += 1;
