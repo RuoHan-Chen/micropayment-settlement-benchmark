@@ -52,7 +52,23 @@ Handoff snapshot, 2026-12-01. Every number below is a shared Linux cloud-agent V
 
 Owner review of the open-loop queue-sampling fix and Phase 4 report/evidence. After review, the owner decides whether E7 or settlement sharding is next.
 
-## Current Follow-up: queue sampling and Phase 4 report
+## Current Follow-up: E11/E12 centralized-engine comparison
+
+Owner request (2026-12-06): show whether sender-indexed approval scales better than a centralized
+engine that shards accounts and locks payer and payee shards per payment.
+
+- Added `payments-bench` bin `central` (`crates/payments-bench/src/bin/central.rs`), configs
+  `bench/e12-central-{uniform,hot-recipient}.toml`, `bench/e11-hot-recipient.toml`, scenario
+  `scenarios/e11-hot-recipient-400k-deferred.toml`, and `scripts/plot_central.py`.
+- Ran on the Linux VM at commit `0fbf712` with a clean worktree (records carry the commit); outputs
+  in `results/linux-smoke/e12`. Lane uniform series reuses the E2 records.
+- Result: on one machine the centralized engine with in-process locks matches the lanes (and beats
+  them on the hot-recipient trace at 6 workers); with 20 µs of modeled cross-shard coordination,
+  lanes are 1.4–1.7× faster at 6 workers. Write-up: `docs/evidence/e12-central-vs-lanes.md`.
+- Deviation: E11 lane runs use 3 repetitions (each run validates 400 closes after timing, ~4 min).
+- Next: measure real cross-process coordination instead of the modeled delay.
+
+## Previous Follow-up: queue sampling and Phase 4 report
 
 The open-loop queue-sampling fix is committed as `d4545f0eb0a2fe122b614f652d7c77fe6746735d`. The operator-report update is stacked on this change and contains the report, evidence, policy and claims-index updates.
 
