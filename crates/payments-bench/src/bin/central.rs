@@ -175,14 +175,14 @@ fn run(
         sum.rejected += totals.rejected;
         sum.cross_shard += totals.cross_shard;
     }
-    let elapsed = started.elapsed().as_secs_f64();
-    if over_deadline {
+    let elapsed = started.elapsed();
+    if over_deadline || elapsed > deadline {
         return Err(format!(
             "run exceeded max_run_seconds ({:.0}s) at {shards} shards",
             deadline.as_secs_f64()
         ));
     }
-    Ok((sum, elapsed))
+    Ok((sum, elapsed.as_secs_f64()))
 }
 
 fn transfer(
