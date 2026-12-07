@@ -32,11 +32,11 @@ and 83% of payments at 2, 4 and 6 shards on both workloads.
 | Workload | Engine | 1 | 2 | 4 | 6 | 6 ÷ 1 |
 |---|---|---:|---:|---:|---:|---:|
 | uniform | Sender-owned lanes | 18,336 | 37,344 | 70,692 | 105,427 | 5.75× |
-| uniform | Centralized, in-process locks | 18,938 | 36,100 | 72,685 | 78,117 | 4.12× |
-| uniform | Centralized, 20 µs coordination (modeled) | 19,829 | 30,168 | 40,942 | 60,845 | 3.07× |
+| uniform | Centralized, in-process locks | 18,826 | 35,978 | 61,547 | 85,148 | 4.52× |
+| uniform | Centralized, 20 µs coordination (modeled) | 20,220 | 29,248 | 47,320 | 62,396 | 3.09× |
 | hot recipient | Sender-owned lanes | 14,183 | 28,293 | 54,647 | 70,424 | 4.97× |
-| hot recipient | Centralized, in-process locks | 18,819 | 35,067 | 52,128 | 84,306 | 4.48× |
-| hot recipient | Centralized, 20 µs coordination (modeled) | 19,756 | 29,231 | 36,928 | 51,414 | 2.60× |
+| hot recipient | Centralized, in-process locks | 19,753 | 33,587 | 67,189 | 101,959 | 5.16× |
+| hot recipient | Centralized, 20 µs coordination (modeled) | 19,088 | 28,948 | 40,505 | 62,038 | 3.25× |
 
 Uniform = `scenarios/e-uniform-400k-deferred.toml`; hot recipient =
 `scenarios/e11-hot-recipient-400k-deferred.toml` (80% of payments to 10 receivers). Same seed and
@@ -44,17 +44,18 @@ trace for both engines on each workload.
 
 ## Findings
 
-1. **On one machine with in-memory locks, the centralized engine keeps up.** Signature checks
-   (~50 µs) dominate and the two-shard critical section is tiny, so contention stays low, even with
-   80% of traffic going to 10 receivers. On the hot-recipient trace it beat the lanes at 6 workers
-   (84k vs 70k/s). Sender indexing gives no single-box advantage here.
+1. **On one machine with in-memory locks, the centralized engine keeps up or wins.** Signature
+   checks (~50 µs) dominate and the two-shard critical section is tiny, so contention stays low,
+   even with 80% of traffic going to 10 receivers. At 6 workers it reached 85k/s (uniform) and
+   102k/s (hot recipient) against the lanes' 105k and 70k. Sender indexing shows no single-box
+   advantage here.
 2. **Lanes keep scaling when cross-shard coordination costs something.** With 20 µs of modeled
-   coordination the centralized engine reaches 3.07× (uniform) and 2.60× (hot recipient) at 6
-   shards; lanes, which never coordinate during approval, reach 5.75× and 4.97×. At 6 workers lanes
-   are 1.7× (uniform) and 1.4× (hot recipient) faster.
-3. **The hot recipient hurts the centralized engine more once coordination is expensive** (2.60×
-   vs 3.07× scaling), because its shard's locks are held for the coordination delay on most
-   payments. Lane scaling on the hot-recipient trace (4.97×) stays close to uniform (5.75×).
+   coordination the centralized engine scales 3.1–3.3× at 6 shards; lanes, which never coordinate
+   during approval, scale 5.0–5.8×. At 6 workers lanes are 1.7× faster on uniform traffic and 1.1×
+   faster on the hot-recipient trace.
+3. **The hot-recipient trace is the lanes' weak spot in this run**: their 1-lane rate drops to
+   14.2k/s (18.3k uniform), so their margin there is small. The centralized engine's scaling under
+   modeled coordination is about the same on both workloads (3.25× vs 3.09×).
 
 The defensible claim: sender-indexed clearing removes per-payment coordination between shards, so
 its advantage grows with the cost of that coordination (distributed shards), not with lock cost on
@@ -69,7 +70,7 @@ one machine.
   investigated.
 - The 20 µs delay is a model. Real cross-machine coordination is usually slower (hundreds of µs),
   which would widen the gap; a faster interconnect would narrow it.
-- The centralized engine skips sequence checks and countersignatures, so absolute rates favor it.
+- The centralized engine skips countersignatures and the cumulative map, so absolute rates favor it.\n- It checks sequence numbers but credits receivers immediately, unlike the reference ledger's\n  deferred spend rule, so its accept/reject decisions differ slightly (394,014 vs 395,985 accepted\n  on uniform; 395,368 vs 395,976 on hot recipient). Rates count accepted payments only.
 - Lanes do not credit receivers until close (deferred spend); the centralized engine credits
   immediately. That is the design difference under test, not an equal guarantee.
 

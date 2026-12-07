@@ -3,23 +3,23 @@ uniform,"Sender-owned lanes (Paygent)",1,5,18336,16404,19329,1.00
 uniform,"Sender-owned lanes (Paygent)",2,5,37344,36229,38862,2.04
 uniform,"Sender-owned lanes (Paygent)",4,5,70692,56967,73554,3.86
 uniform,"Sender-owned lanes (Paygent)",6,5,105427,75890,107980,5.75
-uniform,"Centralized, 20 µs cross-shard coordination (modeled)",1,5,19829,18253,20366,1.00
-uniform,"Centralized, 20 µs cross-shard coordination (modeled)",2,5,30168,27685,30738,1.52
-uniform,"Centralized, 20 µs cross-shard coordination (modeled)",4,5,40942,33422,46469,2.06
-uniform,"Centralized, 20 µs cross-shard coordination (modeled)",6,5,60845,57192,64265,3.07
-uniform,"Centralized, in-process locks",1,5,18938,17734,20502,1.00
-uniform,"Centralized, in-process locks",2,5,36100,26691,37798,1.91
-uniform,"Centralized, in-process locks",4,5,72685,67784,73318,3.84
-uniform,"Centralized, in-process locks",6,5,78117,71070,85097,4.12
+uniform,"Centralized, 20 µs cross-shard coordination (modeled)",1,5,20220,19773,20375,1.00
+uniform,"Centralized, 20 µs cross-shard coordination (modeled)",2,5,29248,26772,30942,1.45
+uniform,"Centralized, 20 µs cross-shard coordination (modeled)",4,5,47320,39569,49335,2.34
+uniform,"Centralized, 20 µs cross-shard coordination (modeled)",6,5,62396,58613,65244,3.09
+uniform,"Centralized, in-process locks",1,5,18826,16706,20204,1.00
+uniform,"Centralized, in-process locks",2,5,35978,33445,39106,1.91
+uniform,"Centralized, in-process locks",4,5,61547,59874,73661,3.27
+uniform,"Centralized, in-process locks",6,5,85148,65856,102932,4.52
 hot-recipient,"Sender-owned lanes (Paygent)",1,3,14183,12642,14803,1.00
 hot-recipient,"Sender-owned lanes (Paygent)",2,3,28293,19999,29442,1.99
 hot-recipient,"Sender-owned lanes (Paygent)",4,3,54647,35214,57762,3.85
 hot-recipient,"Sender-owned lanes (Paygent)",6,3,70424,67537,72076,4.97
-hot-recipient,"Centralized, 20 µs cross-shard coordination (modeled)",1,5,19756,18735,20606,1.00
-hot-recipient,"Centralized, 20 µs cross-shard coordination (modeled)",2,5,29231,21433,29653,1.48
-hot-recipient,"Centralized, 20 µs cross-shard coordination (modeled)",4,5,36928,31734,38640,1.87
-hot-recipient,"Centralized, 20 µs cross-shard coordination (modeled)",6,5,51414,48520,55654,2.60
-hot-recipient,"Centralized, in-process locks",1,5,18819,16360,19502,1.00
-hot-recipient,"Centralized, in-process locks",2,5,35067,33790,37941,1.86
-hot-recipient,"Centralized, in-process locks",4,5,52128,49248,61401,2.77
-hot-recipient,"Centralized, in-process locks",6,5,84306,77625,96830,4.48
+hot-recipient,"Centralized, 20 µs cross-shard coordination (modeled)",1,5,19088,17353,19775,1.00
+hot-recipient,"Centralized, 20 µs cross-shard coordination (modeled)",2,5,28948,26145,30997,1.52
+hot-recipient,"Centralized, 20 µs cross-shard coordination (modeled)",4,5,40505,34778,46986,2.12
+hot-recipient,"Centralized, 20 µs cross-shard coordination (modeled)",6,5,62038,49434,66335,3.25
+hot-recipient,"Centralized, in-process locks",1,5,19753,18986,19916,1.00
+hot-recipient,"Centralized, in-process locks",2,5,33587,25490,40400,1.70
+hot-recipient,"Centralized, in-process locks",4,5,67189,58630,73499,3.40
+hot-recipient,"Centralized, in-process locks",6,5,101959,92898,103175,5.16

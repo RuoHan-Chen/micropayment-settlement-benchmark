@@ -60,11 +60,11 @@ engine that shards accounts and locks payer and payee shards per payment.
 - Added `payments-bench` bin `central` (`crates/payments-bench/src/bin/central.rs`), configs
   `bench/e12-central-{uniform,hot-recipient}.toml`, `bench/e11-hot-recipient.toml`, scenario
   `scenarios/e11-hot-recipient-400k-deferred.toml`, and `scripts/plot_central.py`.
-- Ran on the Linux VM at commit `0fbf712` with a clean worktree (records carry the commit); outputs
+- Ran on the Linux VM at commits `0fbf712` (lanes) and `b4342e5` (central, after review fixes) with a clean worktree; outputs
   in `results/linux-smoke/e12`. Lane uniform series reuses the E2 records.
-- Result: on one machine the centralized engine with in-process locks matches the lanes (and beats
-  them on the hot-recipient trace at 6 workers); with 20 µs of modeled cross-shard coordination,
-  lanes are 1.4–1.7× faster at 6 workers. Write-up: `docs/evidence/e12-central-vs-lanes.md`.
+- Result: on one machine the centralized engine with in-process locks keeps up (85k/s uniform,
+  102k/s hot recipient at 6 workers vs lanes 105k and 70k); with 20 µs of modeled cross-shard
+  coordination, lanes are 1.7× (uniform) and 1.1× (hot recipient) faster at 6 workers. Write-up: `docs/evidence/e12-central-vs-lanes.md`.
 - Deviation: E11 lane runs use 3 repetitions (each run validates 400 closes after timing, ~4 min).
 - Next: measure real cross-process coordination instead of the modeled delay.
 
