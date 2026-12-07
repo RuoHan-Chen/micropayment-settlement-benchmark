@@ -229,7 +229,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .create(true)
         .write(true)
         .truncate(true)
-        .open(out.join("records.jsonl"))?;
+        .open(out.join("records.jsonl.partial"))?;
     let delays = if config.cross_shard_delay_us.is_empty() {
         vec![0]
     } else {
@@ -272,5 +272,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     }
+    drop(records);
+    fs::rename(out.join("records.jsonl.partial"), out.join("records.jsonl"))?;
     Ok(())
 }
