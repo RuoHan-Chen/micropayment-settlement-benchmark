@@ -1,0 +1,9 @@
+# E12: centralized-engine baseline on the uniform workload. Accounts are sharded across threads and
+# every transfer locks the payer's and the payee's shard. cross_shard_delay_us > 0 holds both
+# locks for that long on cross-shard transfers, a modeled stand-in for distributed coordination.
+name = "e12-central-uniform"
+scenario = "../scenarios/e-uniform-400k-deferred.toml"
+shards = [1, 2, 4, 6]
+cross_shard_delay_us = [0, 20]
+repetitions = 5
+warmup = 1

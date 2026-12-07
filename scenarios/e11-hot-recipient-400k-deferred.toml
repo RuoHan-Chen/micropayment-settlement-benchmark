@@ -1,0 +1,11 @@
+# E11 (exploratory): m2 hot-recipient skew at E2's size. 80% of payments to 10 receivers.
+seed = 1
+accounts = 10000
+payments = 400000
+spend_rule = "deferred_two_epochs"
+epoch_length = 1000
+
+[workload]
+kind = "hot_recipient"
+recipients = 10
+hot_share_ppm = 800000
